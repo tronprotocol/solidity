@@ -769,6 +769,153 @@ contract C {
 	}
 }
 
+BOOST_AUTO_TEST_CASE(tron_coinbase_address_cleanup)
+{
+	std::string const sourceCode = R"(
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.0;
+contract HighLevelCoinbase {
+    function readCleaned() external view returns (uint256 raw) {
+        address a = block.coinbase;
+        assembly { raw := a }
+    }
+}
+contract PackedAndCompareCoinbase {
+    enum Phase { Init, Running }
+    address public lastWitness;
+    Phase public phase;
+    mapping(address => uint256) public rewards;
+
+    function record(uint256 v) external {
+        lastWitness = block.coinbase;
+        rewards[block.coinbase] = v;
+    }
+
+    function isWitnessCaller() external view returns (bool) {
+        return block.coinbase == msg.sender;
+    }
+}
+contract ExplicitMaskCoinbase {
+    function manualMask() external view returns (uint256 raw) {
+        assembly {
+            raw := and(coinbase(), 0xffffffffffffffffffffffffffffffffffffffff)
+        }
+    }
+}
+contract RawAssemblyCoinbase {
+    function readRaw() external view returns (uint256 raw) {
+        assembly { raw := coinbase() }
+    }
+}
+)";
+	auto stripLineComments = [](std::string const& _input) {
+		std::string out;
+		size_t pos = 0;
+		while (pos < _input.size())
+		{
+			size_t const nl = _input.find('\n', pos);
+			std::string line = (nl == std::string::npos)
+				? _input.substr(pos)
+				: _input.substr(pos, nl - pos);
+			size_t const comment = line.find("//");
+			if (comment != std::string::npos)
+				line.resize(comment);
+			out += line;
+			out += '\n';
+			if (nl == std::string::npos)
+				break;
+			pos = nl + 1;
+		}
+		return out;
+	};
+	auto has160BitMask = [](std::string const& _code) {
+		return _code.find("0xffffffffffffffffffffffffffffffffffffffff") != std::string::npos ||
+			_code.find("sub(shl(160, 1), 1)") != std::string::npos ||
+			_code.find("sub(shl(0xa0, 1), 1)") != std::string::npos ||
+			(_code.find("shl") != std::string::npos && _code.find("0xa0") != std::string::npos);
+	};
+
+	for (bool viaIR: {false, true})
+		for (bool optimize: {false, true})
+		{
+			Json input = createLanguageAndSourcesSection("Solidity", {{"A.sol", sourceCode}});
+			input["settings"]["viaIR"] = viaIR;
+			input["settings"]["optimizer"]["enabled"] = optimize;
+			input["settings"]["debug"]["debugInfo"] = Json::array();
+			input["settings"]["outputSelection"]["*"]["*"] =
+				viaIR
+					? Json::array({"ir", "irOptimized", "evm.assembly"})
+					: Json::array({"evm.assembly"});
+			Json const output = compile(input.dump());
+			BOOST_REQUIRE(containsAtMostWarnings(output));
+
+			auto const& contracts = output["contracts"]["A.sol"];
+			// Isolated high-level and explicit-mask contracts contain no other 160-bit masks,
+			// so the presence of a 160-bit mask in stripped assembly directly verifies retention.
+			for (std::string const& name: {
+				std::string("HighLevelCoinbase"),
+				std::string("ExplicitMaskCoinbase")
+			})
+			{
+				std::string const asmCode = stripLineComments(
+					contracts[name]["evm"]["assembly"].get<std::string>()
+				);
+				BOOST_TEST_MESSAGE(name + " viaIR=" + std::to_string(viaIR) + " opt=" + std::to_string(optimize));
+				BOOST_TEST(asmCode.find("coinbase") != std::string::npos);
+				BOOST_TEST(has160BitMask(asmCode));
+			}
+
+			// Bare assembly `coinbase()` must stay unmasked in all four pipelines.
+			std::string const rawAsm = stripLineComments(
+				contracts["RawAssemblyCoinbase"]["evm"]["assembly"].get<std::string>()
+			);
+			BOOST_TEST(rawAsm.find("coinbase") != std::string::npos);
+			BOOST_TEST(!has160BitMask(rawAsm));
+
+			if (viaIR && !optimize)
+			{
+				std::string const ir = stripLineComments(
+					contracts["HighLevelCoinbase"]["ir"].get<std::string>()
+				);
+				BOOST_TEST(ir.find("cleanup_t_address_payable(coinbase())") != std::string::npos);
+			}
+			if (viaIR && optimize)
+			{
+				std::string const packedOpt = stripLineComments(
+					contracts["PackedAndCompareCoinbase"]["irOptimized"].get<std::string>()
+				);
+				bool const hasCoinbaseMask =
+					packedOpt.find("and(coinbase(),") != std::string::npos ||
+					packedOpt.find(", coinbase())") != std::string::npos;
+				BOOST_TEST(hasCoinbaseMask);
+				BOOST_TEST(packedOpt.find("eq(coinbase(), caller())") == std::string::npos);
+				BOOST_TEST(packedOpt.find("eq(caller(), coinbase())") == std::string::npos);
+				BOOST_TEST(packedOpt.find("mstore(0, coinbase())") == std::string::npos);
+
+				for (std::string const& name: {
+					std::string("HighLevelCoinbase"),
+					std::string("ExplicitMaskCoinbase")
+				})
+				{
+					std::string const optIr = stripLineComments(
+						contracts[name]["irOptimized"].get<std::string>()
+					);
+					bool const retainsMask =
+						optIr.find("and(coinbase(),") != std::string::npos ||
+						optIr.find(", coinbase())") != std::string::npos;
+					BOOST_TEST(retainsMask);
+				}
+
+				std::string const rawOptIr = stripLineComments(
+					contracts["RawAssemblyCoinbase"]["irOptimized"].get<std::string>()
+				);
+				BOOST_TEST(rawOptIr.find("coinbase()") != std::string::npos);
+				BOOST_TEST(!has160BitMask(rawOptIr));
+				BOOST_TEST(rawOptIr.find("and(coinbase(),") == std::string::npos);
+			}
+		}
+}
+
 BOOST_AUTO_TEST_CASE(compilation_error)
 {
 	char const* input = R"(

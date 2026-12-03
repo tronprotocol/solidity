@@ -2356,7 +2356,7 @@ void IRGeneratorForStatements::endVisit(MemberAccess const& _memberAccess)
 			appendCode() << routine.render();
 		}
 		else if (member == "coinbase")
-			define(_memberAccess) << "coinbase()\n";
+			define(_memberAccess) << m_utils.cleanupFunction(*TypeProvider::payableAddress()) << "(coinbase())\n";
 		else if (member == "timestamp")
 			define(_memberAccess) << "timestamp()\n";
 		else if (member == "difficulty" || member == "prevrandao")

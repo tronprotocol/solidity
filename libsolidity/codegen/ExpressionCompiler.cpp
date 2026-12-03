@@ -2278,7 +2278,10 @@ bool ExpressionCompiler::visit(MemberAccess const& _memberAccess)
 			m_context << Instruction::POP;
 		}
 		else if (member == "coinbase")
+		{
 			m_context << Instruction::COINBASE;
+			utils().convertType(*TypeProvider::payableAddress(), *TypeProvider::payableAddress(), true);
+		}
 		else if (member == "timestamp")
 			m_context << Instruction::TIMESTAMP;
 		else if (member == "difficulty" || member == "prevrandao")
