@@ -1032,9 +1032,37 @@ void CompilerUtils::convertType(
 			// Copy the array to a free position in memory, unless it is already in memory.
 			if (typeOnStack.location() != DataLocation::Memory)
 			{
+				auto needsCalldataValueDecoding = [](Type const& _type) -> bool {
+					Type const* underlying = &_type;
+					if (auto const* udvt = dynamic_cast<UserDefinedValueType const*>(underlying))
+						underlying = &udvt->underlyingType();
+					switch (underlying->category())
+					{
+					case Type::Category::Address:
+					case Type::Category::Contract:
+					case Type::Category::Bool:
+					case Type::Category::Enum:
+						return true;
+					case Type::Category::Integer:
+						return dynamic_cast<IntegerType const&>(*underlying).numBits() < 256;
+					case Type::Category::FixedBytes:
+						return dynamic_cast<FixedBytesType const&>(*underlying).numBytes() < 32;
+					case Type::Category::Function:
+						return dynamic_cast<FunctionType const&>(*underlying).kind() == FunctionType::Kind::External;
+					default:
+						return false;
+					}
+				};
 				if (
 					typeOnStack.dataStoredIn(DataLocation::CallData) &&
-					typeOnStack.baseType()->isDynamicallyEncoded()
+					(
+						typeOnStack.baseType()->isDynamicallyEncoded() ||
+						(
+							m_context.useABICoderV2() &&
+							!typeOnStack.isByteArrayOrString() &&
+							needsCalldataValueDecoding(*typeOnStack.baseType())
+						)
+					)
 				)
 				{
 					solAssert(m_context.useABICoderV2());
