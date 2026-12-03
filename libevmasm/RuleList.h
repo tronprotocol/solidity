@@ -366,11 +366,13 @@ std::vector<SimplificationRule<Pattern>> simplificationRuleListPart5(
 		}
 	});
 
+	// Note: Instruction::COINBASE is intentionally excluded on TRON because TVM
+	// pushes a 21-byte (0x41-prefixed) witness address, so 160-bit masking must
+	// not be elided.
 	for (auto instr: {
 		Instruction::ADDRESS,
 		Instruction::CALLER,
-		Instruction::ORIGIN,
-		Instruction::COINBASE
+		Instruction::ORIGIN
 	})
 	{
 		assertThrow(Pattern::WordSize > 160, OptimizerException, "");
