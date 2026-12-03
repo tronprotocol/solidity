@@ -769,6 +769,351 @@ contract C {
 	}
 }
 
+BOOST_AUTO_TEST_CASE(tron_create_ecrecover_address_cleanup)
+{
+	std::string const sourceCode = R"(
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.0;
+contract Child {
+    constructor(bool fail) {
+        require(!fail, "boom");
+    }
+}
+contract CreateOnly {
+    function createRaw() external returns (uint256 raw) {
+        Child c = new Child(false);
+        assembly { raw := c }
+    }
+}
+contract Create2Only {
+    function create2Raw(bytes32 salt) external returns (uint256 raw) {
+        Child c = new Child{salt: salt}(false);
+        assembly { raw := c }
+    }
+}
+contract TryCreateOnly {
+    function tryCreateRaw(bool fail) external returns (bool ok, uint256 raw) {
+        try new Child(fail) returns (Child c) {
+            ok = true;
+            assembly { raw := c }
+        } catch {
+            ok = false;
+        }
+    }
+}
+contract TryCreate2Only {
+    function tryCreate2Raw(bytes32 salt, bool fail) external returns (bool ok, uint256 raw) {
+        try new Child{salt: salt}(fail) returns (Child c) {
+            ok = true;
+            assembly { raw := c }
+        } catch {
+            ok = false;
+        }
+    }
+}
+contract EcrecoverOnly {
+    function ecrecoverRaw(bytes32 h, uint8 v, bytes32 r, bytes32 s) external pure returns (uint256 raw) {
+        address signer = ecrecover(h, v, r, s);
+        assembly { raw := signer }
+    }
+}
+contract ImmutableCreateOnly {
+    Child immutable immChild;
+
+    constructor() {
+        immChild = new Child(false);
+    }
+
+    function readRaw() external view returns (uint256 rawChild) {
+        Child c = immChild;
+        assembly { rawChild := c }
+    }
+}
+contract ImmutableEcrecoverOnly {
+    address immutable immSigner;
+
+    constructor(bytes32 h, uint8 v, bytes32 r, bytes32 s) {
+        immSigner = ecrecover(h, v, r, s);
+    }
+
+    function readRaw() external view returns (uint256 rawSigner) {
+        address s = immSigner;
+        assembly { rawSigner := s }
+    }
+}
+contract Sha256Only {
+    function checkSha256(bytes memory data) external pure returns (bytes32) {
+        return sha256(data);
+    }
+}
+contract Ripemd160Only {
+    function checkRipemd160(bytes memory data) external pure returns (bytes20) {
+        return ripemd160(data);
+    }
+}
+contract ValidateMultiSignOnly {
+    function checkMulti(uint256 p, bytes32 h) external view returns (bool) {
+        bytes[] memory sigs = new bytes[](0);
+        return validatemultisign(address(0), p, h, sigs);
+    }
+}
+contract BatchValidateSignOnly {
+    function checkBatch(bytes32 h) external view returns (bytes32) {
+        bytes[] memory sigs = new bytes[](0);
+        address[] memory addrs = new address[](0);
+        return batchvalidatesign(h, sigs, addrs);
+    }
+}
+)";
+	auto stripLineComments = [](std::string const& _input) {
+		std::string out;
+		size_t pos = 0;
+		while (pos < _input.size())
+		{
+			size_t const nl = _input.find('\n', pos);
+			std::string line = (nl == std::string::npos)
+				? _input.substr(pos)
+				: _input.substr(pos, nl - pos);
+			size_t const comment = line.find("//");
+			if (comment != std::string::npos)
+				line.resize(comment);
+			out += line;
+			out += '\n';
+			if (nl == std::string::npos)
+				break;
+			pos = nl + 1;
+		}
+		return out;
+	};
+	auto find160MaskPos = [](std::string const& _text, size_t _from = 0) -> size_t {
+		size_t pos = _text.find("0xffffffffffffffffffffffffffffffffffffffff", _from);
+		for (char const* token: {
+			"sub(shl(160, 1), 1)",
+			"sub(shl(0xa0, 1), 1)",
+			"sub(shl(0xa0, 0x01), 0x01)",
+			"0xa0\n"
+		})
+		{
+			size_t const candidate = _text.find(token, _from);
+			if (candidate != std::string::npos && (pos == std::string::npos || candidate < pos))
+				pos = candidate;
+		}
+		return pos;
+	};
+	auto has160Mask = [&](std::string const& _text) {
+		return find160MaskPos(_text) != std::string::npos;
+	};
+
+	for (bool viaIR: {false, true})
+		for (bool optimize: {false, true})
+		{
+			Json input = createLanguageAndSourcesSection("Solidity", {{"A.sol", sourceCode}});
+			input["settings"]["viaIR"] = viaIR;
+			input["settings"]["optimizer"]["enabled"] = optimize;
+			input["settings"]["debug"]["debugInfo"] = Json::array();
+			input["settings"]["outputSelection"]["*"]["*"] =
+				viaIR
+					? Json::array({"ir", "irOptimized", "evm.assembly", "evm.deployedBytecode.object"})
+					: Json::array({"evm.assembly", "evm.deployedBytecode.object"});
+			Json const output = compile(input.dump());
+			BOOST_REQUIRE(containsAtMostWarnings(output));
+
+			auto const& contracts = output["contracts"]["A.sol"];
+			// Every isolated single-producer contract (with no public getters or typed address
+			// parameters) must emit a 160-bit mask in both Legacy and via-IR.
+			for (std::string const& name: {
+				std::string("CreateOnly"),
+				std::string("Create2Only"),
+				std::string("TryCreateOnly"),
+				std::string("TryCreate2Only"),
+				std::string("EcrecoverOnly"),
+				std::string("ImmutableCreateOnly"),
+				std::string("ImmutableEcrecoverOnly")
+			})
+			{
+				std::string const asmText = stripLineComments(
+					contracts[name]["evm"]["assembly"].get<std::string>()
+				);
+				BOOST_TEST_MESSAGE(
+					name + " viaIR=" + std::to_string(viaIR) + " opt=" + std::to_string(optimize)
+				);
+				BOOST_TEST(has160Mask(asmText));
+			}
+
+			// Verify inline assembly ordering (raw create/create2 drives branch `jumpi` BEFORE
+			// any 160-bit mask) and post-staticcall isolation whenever cleanup is inlined
+			// (Legacy unoptimized/optimized and via-IR optimized).
+			// Unoptimized via-IR calls out-of-line `cleanup_t_address(...)` and is verified on IR below.
+			if (!viaIR || optimize)
+			{
+				for (auto const& [name, op]: std::vector<std::pair<std::string, std::string>>{
+					{"CreateOnly", "create\n"},
+					{"Create2Only", "create2\n"},
+					{"TryCreateOnly", "create\n"},
+					{"TryCreate2Only", "create2\n"},
+					{"ImmutableCreateOnly", "create\n"}
+				})
+				{
+					std::string const asmText = stripLineComments(
+						contracts[name]["evm"]["assembly"].get<std::string>()
+					);
+					size_t const opPos = asmText.find(op);
+					BOOST_REQUIRE_MESSAGE(opPos != std::string::npos, name + " missing " + op);
+					size_t const jumpiPos = asmText.find("jumpi", opPos);
+					size_t const maskPos = find160MaskPos(asmText, opPos);
+					BOOST_REQUIRE_MESSAGE(jumpiPos != std::string::npos, name + " missing jumpi");
+					BOOST_REQUIRE_MESSAGE(maskPos != std::string::npos, name + " missing 160-bit mask");
+					BOOST_TEST_MESSAGE(
+						name + " order viaIR=" + std::to_string(viaIR) + " opt=" + std::to_string(optimize)
+					);
+					BOOST_TEST(opPos < jumpiPos);
+					// No 160-bit mask may appear between create/create2 and its raw-result branch.
+					BOOST_TEST(jumpiPos < maskPos);
+				}
+
+				// Sha256Only has no address types at all: whole assembly must contain zero 160-bit masks.
+				std::string const shaAsm = stripLineComments(
+					contracts["Sha256Only"]["evm"]["assembly"].get<std::string>()
+				);
+				BOOST_TEST(!has160Mask(shaAsm));
+
+				// For staticcall-based precompiles, slice from `staticcall` through the function
+				// return (`jump\t` / `jump\n` / `return\n`, never stopping at `returndatasize` or `jumpi`).
+				auto extractPostStaticcall = [](std::string const& _asmText) {
+					size_t const scPos = _asmText.find("staticcall");
+					BOOST_REQUIRE(scPos != std::string::npos);
+					size_t const nextJumpOut = _asmText.find("jump\t", scPos);
+					size_t const nextJumpNl = _asmText.find("jump\n", scPos);
+					size_t const nextRetNl = _asmText.find("return\n", scPos);
+					size_t const nextRetParen = _asmText.find("return(", scPos);
+					size_t endPos = _asmText.size();
+					for (size_t candidate: {nextJumpOut, nextJumpNl, nextRetNl, nextRetParen})
+						if (candidate != std::string::npos && candidate < endPos)
+							endPos = candidate;
+					return _asmText.substr(scPos, endPos - scPos);
+				};
+
+				std::string const ecPostSc = extractPostStaticcall(
+					stripLineComments(contracts["EcrecoverOnly"]["evm"]["assembly"].get<std::string>())
+				);
+				BOOST_TEST(has160Mask(ecPostSc));
+
+				for (std::string const& name: {
+					std::string("ValidateMultiSignOnly"),
+					std::string("BatchValidateSignOnly")
+				})
+				{
+					std::string const asmText = stripLineComments(
+						contracts[name]["evm"]["assembly"].get<std::string>()
+					);
+					std::string const postSc = extractPostStaticcall(asmText);
+					BOOST_TEST_MESSAGE(
+						name + " isolation viaIR=" + std::to_string(viaIR) + " opt=" + std::to_string(optimize)
+					);
+					BOOST_TEST(postSc.find("mload") != std::string::npos);
+					BOOST_TEST(!has160Mask(postSc));
+				}
+			}
+
+			if (viaIR && !optimize)
+			{
+				auto verifyCreateOrder = [&](
+					std::string const& _contractName,
+					std::string const& _op,
+					bool _isTry
+				) {
+					std::string const ir = stripLineComments(
+						contracts[_contractName]["ir"].get<std::string>()
+					);
+					size_t const opPos = ir.find(":= " + _op + "(");
+					BOOST_REQUIRE_MESSAGE(opPos != std::string::npos, _contractName + " missing " + _op);
+					size_t const letPos = ir.rfind("let ", opPos);
+					BOOST_REQUIRE(letPos != std::string::npos);
+					std::string const varName = ir.substr(letPos + 4, opPos - (letPos + 4) - 1);
+					std::string const checkToken = _isTry
+						? ":= iszero(iszero(" + varName + "))"
+						: "if iszero(" + varName + ")";
+					std::string const cleanToken = varName + " := cleanup_t_address(" + varName + ")";
+					size_t const checkPos = ir.find(checkToken, opPos);
+					size_t const cleanPos = ir.find(cleanToken, opPos);
+					BOOST_REQUIRE_MESSAGE(
+						checkPos != std::string::npos, _contractName + " missing raw zero check"
+					);
+					BOOST_REQUIRE_MESSAGE(
+						cleanPos != std::string::npos, _contractName + " missing cleanup"
+					);
+					BOOST_TEST(checkPos < cleanPos);
+				};
+
+				verifyCreateOrder("CreateOnly", "create", false);
+				verifyCreateOrder("Create2Only", "create2", false);
+				verifyCreateOrder("TryCreateOnly", "create", true);
+				verifyCreateOrder("TryCreate2Only", "create2", true);
+				verifyCreateOrder("ImmutableCreateOnly", "create", false);
+
+				for (std::string const& name: {
+					std::string("EcrecoverOnly"),
+					std::string("ImmutableEcrecoverOnly")
+				})
+				{
+					std::string const ir = stripLineComments(
+						contracts[name]["ir"].get<std::string>()
+					);
+					BOOST_TEST(ir.find("cleanup_t_address(mload(0))") != std::string::npos);
+				}
+
+				for (std::string const& name: {
+					std::string("Sha256Only"),
+					std::string("ValidateMultiSignOnly"),
+					std::string("BatchValidateSignOnly")
+				})
+				{
+					std::string const ir = stripLineComments(
+						contracts[name]["ir"].get<std::string>()
+					);
+					BOOST_TEST(ir.find("cleanup_t_address(mload(0))") == std::string::npos);
+				}
+
+				std::string const ripemdIr = stripLineComments(
+					contracts["Ripemd160Only"]["ir"].get<std::string>()
+				);
+				BOOST_TEST(ripemdIr.find("cleanup_t_address(mload(0))") == std::string::npos);
+				BOOST_TEST(ripemdIr.find("shift_left_96(mload(0))") != std::string::npos);
+			}
+
+			if (viaIR && optimize)
+			{
+				for (std::string const& name: {
+					std::string("CreateOnly"),
+					std::string("Create2Only"),
+					std::string("TryCreateOnly"),
+					std::string("TryCreate2Only"),
+					std::string("EcrecoverOnly"),
+					std::string("ImmutableCreateOnly"),
+					std::string("ImmutableEcrecoverOnly")
+				})
+				{
+					std::string const irOpt = stripLineComments(
+						contracts[name]["irOptimized"].get<std::string>()
+					);
+					BOOST_TEST_MESSAGE(name + " irOptimized");
+					BOOST_TEST(has160Mask(irOpt));
+				}
+				std::string const immCreateOpt = stripLineComments(
+					contracts["ImmutableCreateOnly"]["irOptimized"].get<std::string>()
+				);
+				BOOST_TEST(immCreateOpt.find("setimmutable(") != std::string::npos);
+				BOOST_TEST(immCreateOpt.find(", create(") == std::string::npos);
+
+				std::string const immEcOpt = stripLineComments(
+					contracts["ImmutableEcrecoverOnly"]["irOptimized"].get<std::string>()
+				);
+				BOOST_TEST(immEcOpt.find("setimmutable(") != std::string::npos);
+				BOOST_TEST(immEcOpt.find(", mload(0))") == std::string::npos);
+			}
+		}
+}
+
 BOOST_AUTO_TEST_CASE(compilation_error)
 {
 	char const* input = R"(

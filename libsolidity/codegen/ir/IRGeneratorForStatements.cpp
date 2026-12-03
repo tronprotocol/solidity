@@ -1589,8 +1589,15 @@ void IRGeneratorForStatements::endVisit(FunctionCall const& _functionCall)
 			<!isTryCall>
 				if iszero(<address>) { <forwardingRevert>() }
 			</isTryCall>
+			<?cleanCreatedAddress>
+				<address> := <cleanup>(<address>)
+			</cleanCreatedAddress>
 		)");
-		t("eof", m_context.eofVersion().has_value());
+		bool const cleanCreatedAddress = !m_context.eofVersion().has_value();
+		t("eof", !cleanCreatedAddress);
+		t("cleanCreatedAddress", cleanCreatedAddress);
+		if (cleanCreatedAddress)
+			t("cleanup", m_utils.cleanupFunction(*TypeProvider::address()));
 		t("memPos", m_context.newYulVariable());
 		t("memEnd", m_context.newYulVariable());
 		t("allocateUnbounded", m_utils.allocateUnboundedFunction());
@@ -1730,7 +1737,11 @@ void IRGeneratorForStatements::endVisit(FunctionCall const& _functionCall)
 			<?eof>
 				if eq(returndatasize(), 32) { returndatacopy(0, 0, 32) }
 			</eof>
-			let <retVars> := <shl>(mload(0))
+			<?isECRecover>
+				let <retVars> := <cleanup>(mload(0))
+			<!isECRecover>
+				let <retVars> := <shl>(mload(0))
+			</isECRecover>
 		)");
 		auto const eof = m_context.eofVersion().has_value();
 		if (!eof)
@@ -1738,13 +1749,17 @@ void IRGeneratorForStatements::endVisit(FunctionCall const& _functionCall)
 			templ("call", m_context.evmVersion().hasStaticCall() ? "staticcall" : "call");
 			templ("isCall", !m_context.evmVersion().hasStaticCall());
 		}
-		templ("shl", m_utils.shiftLeftFunction(offset * 8));
+		bool const isECRecover = (FunctionType::Kind::ECRecover == functionType->kind());
+		if (isECRecover)
+			templ("cleanup", m_utils.cleanupFunction(*TypeProvider::address()));
+		else
+			templ("shl", m_utils.shiftLeftFunction(offset * 8));
 		templ("allocateUnbounded", m_utils.allocateUnboundedFunction());
 		templ("pos", m_context.newYulVariable());
 		templ("end", m_context.newYulVariable());
-		templ("isECRecover", FunctionType::Kind::ECRecover == functionType->kind());
+		templ("isECRecover", isECRecover);
 		templ("eof", eof);
-		if (FunctionType::Kind::ECRecover == functionType->kind())
+		if (isECRecover)
 			templ("encodeArgs", m_context.abiFunctions().tupleEncoder(argumentTypes, parameterTypes));
 		else
 			templ("encodeArgs", m_context.abiFunctions().tupleEncoderPacked(argumentTypes, parameterTypes));

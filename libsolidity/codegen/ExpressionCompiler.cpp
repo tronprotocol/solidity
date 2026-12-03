@@ -811,11 +811,15 @@ bool ExpressionCompiler::visit(FunctionCall const& _functionCall)
 				// If this is a try call, return "<address> 1" in the success case and
 				// "0" in the error case.
 				AssemblyItem errorCase = m_context.appendConditionalJump();
+				utils().convertType(*TypeProvider::address(), *TypeProvider::address(), true);
 				m_context << u256(1);
 				m_context << errorCase;
 			}
 			else
+			{
 				m_context.appendConditionalRevert(true);
+				utils().convertType(*TypeProvider::address(), *TypeProvider::address(), true);
+			}
 			break;
 		}
 		case FunctionType::Kind::SetGas:
@@ -3358,6 +3362,8 @@ void ExpressionCompiler::appendExternalFunctionCall(
 		m_context << u256(32);
 		utils().fetchFreeMemoryPointer();
 		m_context << Instruction::SUB << Instruction::MLOAD;
+		if (funKind == FunctionType::Kind::ECRecover)
+			utils().convertType(*TypeProvider::address(), *TypeProvider::address(), true);
 	}
 	else if (!returnTypes.empty())
 	{
