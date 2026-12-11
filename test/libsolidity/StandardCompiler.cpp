@@ -2250,6 +2250,184 @@ contract ImmutableEcrecoverBehavior {
 		}
 }
 
+BOOST_AUTO_TEST_CASE(tron_legacy_calldata_array_copy)
+{
+	std::string const sourceCodeV2 = R"(
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.0;
+pragma abicoder v2;
+interface I {}
+type MyAddress is address;
+contract VoteOnly {
+    function voteFromCalldata(address[] calldata srs, uint256[] calldata tps) external {
+        vote(srs, tps);
+    }
+}
+contract FullWidthOnly {
+    function copyU256(uint256[] calldata a) external payable returns (uint256) {
+        uint256[] memory m = a;
+        return m[0];
+    }
+    function copyI256(int256[] calldata a) external payable returns (int256) {
+        int256[] memory m = a;
+        return m[0];
+    }
+    function copyB32(bytes32[] calldata a) external payable returns (bytes32) {
+        bytes32[] memory m = a;
+        return m[0];
+    }
+}
+contract ValueArrays {
+    struct S { address a; bool b; }
+    function copyAddr(address[] calldata a) external payable returns (uint256 raw) {
+        address[] memory m = a;
+        address x = m[0];
+        assembly { raw := x }
+    }
+    function copyFixed(address[2] calldata a) external payable returns (address[2] memory) {
+        return a;
+    }
+    function copySlice(address[] calldata a) external payable returns (address[] memory) {
+        return a[0:1];
+    }
+    function copyNested(address[2][] calldata a, S[] calldata s)
+        external
+        payable
+        returns (address[2][] memory, S[] memory)
+    {
+        return (a, s);
+    }
+    function copyWrapped(I[] calldata c, MyAddress[] calldata w)
+        external
+        payable
+        returns (I[] memory, MyAddress[] memory)
+    {
+        return (c, w);
+    }
+    function copyBytesAndString(bytes calldata b, string calldata s)
+        external
+        payable
+        returns (bytes memory, string memory)
+    {
+        return (b, s);
+    }
+}
+)";
+	auto collectGeneratedYul = [](Json const& _contractJson) {
+		std::string all;
+		auto const& gen = _contractJson["evm"]["deployedBytecode"]["generatedSources"];
+		for (auto const& src: gen)
+			if (src.contains("contents") && src["contents"].is_string())
+				all += src["contents"].get<std::string>() + "\n";
+		return all;
+	};
+
+	for (bool viaIR: {false, true})
+		for (bool optimize: {false, true})
+		{
+			Json input = createLanguageAndSourcesSection("Solidity", {{"A.sol", sourceCodeV2}});
+			input["settings"]["viaIR"] = viaIR;
+			input["settings"]["optimizer"]["enabled"] = optimize;
+			input["settings"]["outputSelection"]["*"]["*"] =
+				Json::array({"evm.deployedBytecode.object", "evm.deployedBytecode.generatedSources"});
+			Json const output = compile(input.dump());
+			BOOST_REQUIRE(containsAtMostWarnings(output));
+
+			if (!viaIR && !optimize)
+			{
+				auto const& contracts = output["contracts"]["A.sol"];
+				// VoteOnly must decode address[] calldata via Yul ABIv2 decoder (with 168-bit
+				// validation + 160-bit cleanup) while keeping bulk calldatacopy for uint256[].
+				std::string const voteYul = collectGeneratedYul(contracts["VoteOnly"]);
+				BOOST_TEST(
+					voteYul.find(
+						"convert_array_t_array$_t_address_$dyn_calldata_ptr_to_t_array$_t_address_$dyn_memory_ptr"
+					) != std::string::npos
+				);
+				BOOST_TEST(voteYul.find("abi_decode_t_address") != std::string::npos);
+				BOOST_TEST(voteYul.find("cleanup_t_uint168") != std::string::npos);
+				BOOST_TEST(
+					voteYul.find("abi_decode_available_length_t_array$_t_uint256_") == std::string::npos
+				);
+
+				// Full-width 256-bit value arrays preserve fast bulk calldatacopy.
+				std::string const fullWidthYul = collectGeneratedYul(contracts["FullWidthOnly"]);
+				BOOST_TEST(
+					fullWidthYul.find("abi_decode_available_length_t_array$_t_uint256_") == std::string::npos
+				);
+				BOOST_TEST(
+					fullWidthYul.find("abi_decode_available_length_t_array$_t_int256_") == std::string::npos
+				);
+				BOOST_TEST(
+					fullWidthYul.find("abi_decode_available_length_t_array$_t_bytes32_") == std::string::npos
+				);
+			}
+		}
+
+	// Legacy-only edge cases that must continue to compile without hitting unimplemented
+	// Yul fixed-point cleanup or missing ABI decoding types for internal function pointers.
+	std::string const legacyEdgeCases = R"(
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.0;
+pragma abicoder v2;
+type MyFixed is fixed;
+contract LegacyEdge {
+    function copyFixedPoint(fixed[] calldata a) external pure returns (uint256) {
+        fixed[] memory m = a;
+        return m.length;
+    }
+    function copyWrappedFixedPoint(MyFixed[] calldata a) external pure returns (uint256) {
+        MyFixed[] memory m = a;
+        return m.length;
+    }
+    function copyInternalFn(function() internal[] calldata a) internal pure returns (uint256) {
+        function() internal[] memory m = a;
+        return m.length;
+    }
+    function triggerInternalFn() external pure returns (uint256) {
+        function() internal[] calldata empty;
+        assembly {
+            empty.offset := 0
+            empty.length := 0
+        }
+        return copyInternalFn(empty);
+    }
+}
+)";
+	for (bool optimize: {false, true})
+	{
+		Json input = createLanguageAndSourcesSection("Solidity", {{"Edge.sol", legacyEdgeCases}});
+		input["settings"]["optimizer"]["enabled"] = optimize;
+		input["settings"]["outputSelection"]["*"]["*"] = Json::array({"evm.deployedBytecode.object"});
+		Json const output = compile(input.dump());
+		BOOST_REQUIRE(containsAtMostWarnings(output));
+	}
+
+	// Verify pragma abicoder v1 continues to compile cleanly without hitting ABIv2 assertions.
+	std::string const sourceCodeV1 = R"(
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.0;
+pragma abicoder v1;
+contract V1 {
+    function copyAddr(address[] calldata a) external payable returns (address[] memory) {
+        address[] memory m = a;
+        return m;
+    }
+    function voteFromCalldata(address[] calldata srs, uint256[] calldata tps) external {
+        vote(srs, tps);
+    }
+}
+)";
+	for (bool optimize: {false, true})
+	{
+		Json input = createLanguageAndSourcesSection("Solidity", {{"V1.sol", sourceCodeV1}});
+		input["settings"]["optimizer"]["enabled"] = optimize;
+		input["settings"]["outputSelection"]["*"]["*"] = Json::array({"evm.deployedBytecode.object"});
+		Json const output = compile(input.dump());
+		BOOST_REQUIRE(containsAtMostWarnings(output));
+	}
+}
+
 BOOST_AUTO_TEST_CASE(compilation_error)
 {
 	char const* input = R"(
