@@ -24,18 +24,25 @@
 #include <boost/test/unit_test.hpp>
 #include <boost/test/data/test_case.hpp>
 #include <boost/algorithm/string/replace.hpp>
+#include <libevmasm/Instruction.h>
 #include <liblangutil/EVMVersion.h>
 #include <libsolidity/interface/OptimiserSettings.h>
 #include <libsolidity/interface/StandardCompiler.h>
 #include <libsolidity/interface/Version.h>
 #include <libsolutil/JSON.h>
 #include <libsolutil/CommonData.h>
+#include <libsolutil/Keccak256.h>
+#include <libsolutil/Numeric.h>
 #include <test/Metadata.h>
 #include <test/Common.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <optional>
 #include <set>
 #include <utility>
+#include <vector>
 
 using namespace solidity::evmasm;
 using namespace solidity::langutil;
@@ -295,6 +302,598 @@ Json generateStandardJson(bool _viaIr, Json const& _debugInfoSelection, Json con
 	else
 		result["settings"]["outputSelection"]["*"]["*"] = _outputSelection;
 	return result;
+}
+
+std::string stripLineComments(std::string const& _input)
+{
+	std::string out;
+	size_t pos = 0;
+	while (pos < _input.size())
+	{
+		size_t const nl = _input.find('\n', pos);
+		std::string line = (nl == std::string::npos)
+			? _input.substr(pos)
+			: _input.substr(pos, nl - pos);
+		size_t const comment = line.find("//");
+		if (comment != std::string::npos)
+			line.resize(comment);
+		out += line;
+		out += '\n';
+		if (nl == std::string::npos)
+			break;
+		pos = nl + 1;
+	}
+	return out;
+}
+
+size_t find160MaskPos(std::string const& _text, size_t _from = 0)
+{
+	size_t pos = std::string::npos;
+	auto recordCandidate = [&](size_t _candidate) {
+		if (_candidate != std::string::npos && (pos == std::string::npos || _candidate < pos))
+			pos = _candidate;
+	};
+
+	// Match exact 40-hex-digit 160-bit mask literal (never as a prefix of a wider hex literal).
+	static std::string const hexMask160 = "0xffffffffffffffffffffffffffffffffffffffff";
+	for (size_t searchPos = _from; (searchPos = _text.find(hexMask160, searchPos)) != std::string::npos;)
+	{
+		bool const leftOk = searchPos == 0 || (
+			!std::isalnum(static_cast<unsigned char>(_text[searchPos - 1])) &&
+			_text[searchPos - 1] != '_'
+		);
+		size_t const after = searchPos + hexMask160.size();
+		bool const rightOk = after == _text.size() || (
+			!std::isxdigit(static_cast<unsigned char>(_text[after])) &&
+			_text[after] != '_'
+		);
+		if (leftOk && rightOk)
+		{
+			recordCandidate(searchPos);
+			break;
+		}
+		searchPos += 1;
+	}
+
+	for (char const* token: {
+		"sub(shl(160, 1), 1)",
+		"sub(shl(0xa0, 1), 1)",
+		"sub(shl(0xa0, 0x01), 0x01)"
+	})
+		recordCandidate(_text.find(token, _from));
+
+	// Match only the exact unoptimized assembly sequence `0x01 (dup1|0x01) 0xa0 shl sub and`,
+	// never a standalone `0xa0` constant such as a calldata/memory offset.
+	std::vector<std::pair<std::string, size_t>> tokens;
+	for (size_t i = _from; i < _text.size();)
+	{
+		while (i < _text.size() && std::isspace(static_cast<unsigned char>(_text[i])))
+			++i;
+		size_t const start = i;
+		while (i < _text.size() && !std::isspace(static_cast<unsigned char>(_text[i])))
+			++i;
+		if (start < i)
+			tokens.emplace_back(_text.substr(start, i - start), start);
+	}
+	for (size_t i = 0; i + 5 < tokens.size(); ++i)
+	{
+		if (
+			tokens[i].first == "0x01" &&
+			(tokens[i + 1].first == "dup1" || tokens[i + 1].first == "0x01") &&
+			tokens[i + 2].first == "0xa0" &&
+			tokens[i + 3].first == "shl" &&
+			tokens[i + 4].first == "sub" &&
+			tokens[i + 5].first == "and"
+		)
+		{
+			recordCandidate(tokens[i].second);
+			break;
+		}
+	}
+	return pos;
+}
+
+bool has160Mask(std::string const& _text)
+{
+	return find160MaskPos(_text) != std::string::npos;
+}
+
+enum class TvmStopKind
+{
+	Stop,
+	Return,
+	Revert,
+	Invalid
+};
+
+struct TvmExecResult
+{
+	TvmStopKind stopKind = TvmStopKind::Stop;
+	bytes output;
+	size_t createCount = 0;
+	size_t create2Count = 0;
+	size_t ecrecoverCount = 0;
+};
+
+struct TvmStubConfig
+{
+	u256 createReturn = 0;
+	bytes createReturnData;
+	std::optional<u256> ecrecoverReturn;
+};
+
+/// Minimal self-contained TVM bytecode executor for testing 21-byte (0x41-prefixed)
+/// CREATE, CREATE2, and ecrecover return-value cleanup without external node dependencies.
+TvmExecResult executeTvmBytecode(
+	bytes const& _code,
+	bytes const& _calldata,
+	TvmStubConfig const& _cfg
+)
+{
+	static u256 const maxMemoryBytes = u256(1u << 20);
+
+	std::set<size_t> jumpdests;
+	for (size_t i = 0; i < _code.size();)
+	{
+		auto const inst = static_cast<Instruction>(_code[i]);
+		if (inst == Instruction::JUMPDEST)
+			jumpdests.insert(i);
+		i += isPushInstruction(inst) ? static_cast<size_t>(getPushNumber(inst)) + 1 : 1;
+	}
+
+	TvmExecResult res;
+	std::vector<u256> stack;
+	bytes memory;
+	bytes lastReturnData;
+
+	auto push = [&](u256 const& _v) {
+		if (stack.size() >= 1024)
+			BOOST_FAIL("TVM test stack overflow");
+		stack.push_back(_v);
+	};
+	auto pop = [&]() -> u256 {
+		if (stack.empty())
+			BOOST_FAIL("TVM test stack underflow");
+		u256 v = stack.back();
+		stack.pop_back();
+		return v;
+	};
+	auto ensureMemRange = [&](u256 const& _off, u256 const& _len) -> size_t {
+		if (_len == 0)
+			return 0;
+		if (_off > maxMemoryBytes || _len > maxMemoryBytes - _off)
+			BOOST_FAIL("TVM test memory range overflow");
+		size_t const off = static_cast<size_t>(_off);
+		size_t const end = off + static_cast<size_t>(_len);
+		if (memory.size() < end)
+			memory.resize(((end + 31) / 32) * 32, 0);
+		return off;
+	};
+	auto copyPadded = [&](bytes const& _src, u256 const& _destOff, u256 const& _srcOff, u256 const& _sz) {
+		if (_sz == 0)
+			return;
+		size_t const destOff = ensureMemRange(_destOff, _sz);
+		size_t const sz = static_cast<size_t>(_sz);
+		std::fill_n(memory.begin() + static_cast<ptrdiff_t>(destOff), sz, 0);
+		if (_srcOff < u256(_src.size()))
+		{
+			size_t const srcOff = static_cast<size_t>(_srcOff);
+			size_t const avail = std::min(sz, _src.size() - srcOff);
+			std::copy_n(
+				_src.begin() + static_cast<ptrdiff_t>(srcOff),
+				avail,
+				memory.begin() + static_cast<ptrdiff_t>(destOff)
+			);
+		}
+	};
+	auto validateJumpDest = [&](u256 const& _dest) -> size_t {
+		if (_dest >= u256(_code.size()) || jumpdests.count(static_cast<size_t>(_dest)) != 1)
+			BOOST_FAIL("TVM test invalid jump destination");
+		return static_cast<size_t>(_dest);
+	};
+
+	size_t pc = 0;
+	for (size_t steps = 0; steps < 50000; ++steps)
+	{
+		if (pc >= _code.size())
+		{
+			res.stopKind = TvmStopKind::Stop;
+			return res;
+		}
+		size_t const curPc = pc;
+		uint8_t const rawOp = _code[pc++];
+		auto const inst = static_cast<Instruction>(rawOp);
+
+		if (isPushInstruction(inst))
+		{
+			size_t const n = getPushNumber(inst);
+			u256 val = 0;
+			for (size_t k = 0; k < n; ++k)
+			{
+				val <<= 8;
+				if (pc < _code.size())
+					val |= _code[pc++];
+			}
+			push(val);
+			continue;
+		}
+		if (Instruction::DUP1 <= inst && inst <= Instruction::DUP16)
+		{
+			size_t const n = static_cast<size_t>(rawOp - static_cast<uint8_t>(Instruction::DUP1) + 1);
+			if (stack.size() < n)
+				BOOST_FAIL("TVM test DUP underflow");
+			push(stack[stack.size() - n]);
+			continue;
+		}
+		if (Instruction::SWAP1 <= inst && inst <= Instruction::SWAP16)
+		{
+			size_t const n = static_cast<size_t>(rawOp - static_cast<uint8_t>(Instruction::SWAP1) + 1);
+			if (stack.size() <= n)
+				BOOST_FAIL("TVM test SWAP underflow");
+			std::swap(stack.back(), stack[stack.size() - 1 - n]);
+			continue;
+		}
+
+		switch (inst)
+		{
+		case Instruction::STOP:
+			res.stopKind = TvmStopKind::Stop;
+			return res;
+		case Instruction::ADD:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(a + b);
+			break;
+		}
+		case Instruction::MUL:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(a * b);
+			break;
+		}
+		case Instruction::SUB:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(a - b);
+			break;
+		}
+		case Instruction::DIV:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(b == 0 ? u256(0) : a / b);
+			break;
+		}
+		case Instruction::MOD:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(b == 0 ? u256(0) : a % b);
+			break;
+		}
+		case Instruction::EXP:
+		{
+			u256 const base = pop();
+			u256 const exponent = pop();
+			push(exp256(base, exponent));
+			break;
+		}
+		case Instruction::LT:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(a < b ? 1 : 0);
+			break;
+		}
+		case Instruction::GT:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(a > b ? 1 : 0);
+			break;
+		}
+		case Instruction::SLT:
+		{
+			s256 const a = u2s(pop());
+			s256 const b = u2s(pop());
+			push(a < b ? 1 : 0);
+			break;
+		}
+		case Instruction::SGT:
+		{
+			s256 const a = u2s(pop());
+			s256 const b = u2s(pop());
+			push(a > b ? 1 : 0);
+			break;
+		}
+		case Instruction::EQ:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(a == b ? 1 : 0);
+			break;
+		}
+		case Instruction::ISZERO:
+			push(pop() == 0 ? 1 : 0);
+			break;
+		case Instruction::AND:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(a & b);
+			break;
+		}
+		case Instruction::OR:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(a | b);
+			break;
+		}
+		case Instruction::XOR:
+		{
+			u256 const a = pop();
+			u256 const b = pop();
+			push(a ^ b);
+			break;
+		}
+		case Instruction::NOT:
+			push(~pop());
+			break;
+		case Instruction::BYTE:
+		{
+			u256 const idx = pop();
+			u256 const val = pop();
+			push(idx >= 32 ? u256(0) : ((val >> (8 * (31 - static_cast<unsigned>(idx)))) & 0xff));
+			break;
+		}
+		case Instruction::SHL:
+		{
+			u256 const shift = pop();
+			u256 const val = pop();
+			push(shift >= 256 ? u256(0) : (val << static_cast<unsigned>(shift)));
+			break;
+		}
+		case Instruction::SHR:
+		{
+			u256 const shift = pop();
+			u256 const val = pop();
+			push(shift >= 256 ? u256(0) : (val >> static_cast<unsigned>(shift)));
+			break;
+		}
+		case Instruction::SAR:
+		{
+			u256 const shift = pop();
+			s256 const val = u2s(pop());
+			if (shift >= 256)
+				push(val < 0 ? ~u256(0) : u256(0));
+			else
+				push(s2u(val >> static_cast<unsigned>(shift)));
+			break;
+		}
+		case Instruction::KECCAK256:
+		{
+			u256 const offArg = pop();
+			u256 const szArg = pop();
+			size_t const off = ensureMemRange(offArg, szArg);
+			size_t const sz = static_cast<size_t>(szArg);
+			bytesConstRef const slice(sz > 0 ? memory.data() + off : nullptr, sz);
+			push(u256(util::keccak256(slice)));
+			break;
+		}
+		case Instruction::ADDRESS:
+			push(u256(0x1000));
+			break;
+		case Instruction::CALLER:
+			push(u256(0x2000));
+			break;
+		case Instruction::CALLVALUE:
+		case Instruction::CALLTOKENVALUE:
+		case Instruction::CALLTOKENID:
+			push(0);
+			break;
+		case Instruction::CALLDATALOAD:
+		{
+			u256 const offArg = pop();
+			if (offArg >= u256(_calldata.size()))
+				push(0);
+			else
+			{
+				size_t const base = static_cast<size_t>(offArg);
+				size_t const remaining = _calldata.size() - base;
+				u256 word = 0;
+				for (size_t k = 0; k < 32; ++k)
+				{
+					word <<= 8;
+					if (k < remaining)
+						word |= _calldata[base + k];
+				}
+				push(word);
+			}
+			break;
+		}
+		case Instruction::CALLDATASIZE:
+			push(_calldata.size());
+			break;
+		case Instruction::CALLDATACOPY:
+		{
+			u256 const destOff = pop();
+			u256 const srcOff = pop();
+			u256 const sz = pop();
+			copyPadded(_calldata, destOff, srcOff, sz);
+			break;
+		}
+		case Instruction::CODESIZE:
+			push(_code.size());
+			break;
+		case Instruction::CODECOPY:
+		{
+			u256 const destOff = pop();
+			u256 const srcOff = pop();
+			u256 const sz = pop();
+			copyPadded(_code, destOff, srcOff, sz);
+			break;
+		}
+		case Instruction::RETURNDATASIZE:
+			push(lastReturnData.size());
+			break;
+		case Instruction::RETURNDATACOPY:
+		{
+			u256 const destOff = pop();
+			u256 const srcOff = pop();
+			u256 const sz = pop();
+			if (srcOff > u256(lastReturnData.size()) || sz > u256(lastReturnData.size()) - srcOff)
+				BOOST_FAIL("TVM test RETURNDATACOPY out of bounds");
+			copyPadded(lastReturnData, destOff, srcOff, sz);
+			break;
+		}
+		case Instruction::POP:
+			(void)pop();
+			break;
+		case Instruction::MLOAD:
+		{
+			size_t const off = ensureMemRange(pop(), 32);
+			push(fromBigEndian<u256>(bytesConstRef(memory.data() + off, 32)));
+			break;
+		}
+		case Instruction::MSTORE:
+		{
+			u256 const offArg = pop();
+			u256 const val = pop();
+			size_t const off = ensureMemRange(offArg, 32);
+			bytes const encoded = toBigEndian(val);
+			std::copy(encoded.begin(), encoded.end(), memory.begin() + static_cast<ptrdiff_t>(off));
+			break;
+		}
+		case Instruction::MSTORE8:
+		{
+			u256 const offArg = pop();
+			u256 const val = pop();
+			size_t const off = ensureMemRange(offArg, 1);
+			memory[off] = static_cast<uint8_t>(val & 0xff);
+			break;
+		}
+		case Instruction::JUMP:
+			pc = validateJumpDest(pop());
+			break;
+		case Instruction::JUMPI:
+		{
+			u256 const dest = pop();
+			u256 const cond = pop();
+			if (cond != 0)
+				pc = validateJumpDest(dest);
+			break;
+		}
+		case Instruction::PC:
+			push(curPc);
+			break;
+		case Instruction::MSIZE:
+			push(memory.size());
+			break;
+		case Instruction::GAS:
+			push(u256(10000000));
+			break;
+		case Instruction::JUMPDEST:
+			break;
+		case Instruction::MCOPY:
+		{
+			u256 const destOffArg = pop();
+			u256 const srcOffArg = pop();
+			u256 const szArg = pop();
+			if (szArg > 0)
+			{
+				size_t const destOff = ensureMemRange(destOffArg, szArg);
+				size_t const srcOff = ensureMemRange(srcOffArg, szArg);
+				std::memmove(memory.data() + destOff, memory.data() + srcOff, static_cast<size_t>(szArg));
+			}
+			break;
+		}
+		case Instruction::CREATE:
+		{
+			(void)pop(); // value
+			u256 const offArg = pop();
+			u256 const szArg = pop();
+			(void)ensureMemRange(offArg, szArg);
+			++res.createCount;
+			lastReturnData = _cfg.createReturnData;
+			push(_cfg.createReturn);
+			break;
+		}
+		case Instruction::CREATE2:
+		{
+			(void)pop(); // value
+			u256 const offArg = pop();
+			u256 const szArg = pop();
+			(void)pop(); // salt
+			(void)ensureMemRange(offArg, szArg);
+			++res.create2Count;
+			lastReturnData = _cfg.createReturnData;
+			push(_cfg.createReturn);
+			break;
+		}
+		case Instruction::STATICCALL:
+		{
+			(void)pop(); // gas
+			u256 const target = pop();
+			u256 const argOff = pop();
+			u256 const argSize = pop();
+			u256 const retOff = pop();
+			u256 const retSize = pop();
+			(void)ensureMemRange(argOff, argSize);
+			(void)ensureMemRange(retOff, retSize);
+			BOOST_REQUIRE_EQUAL(target, u256(1));
+			++res.ecrecoverCount;
+			if (_cfg.ecrecoverReturn.has_value())
+			{
+				lastReturnData = toBigEndian(*_cfg.ecrecoverReturn);
+				u256 const toCopy = std::min(retSize, u256(lastReturnData.size()));
+				copyPadded(lastReturnData, retOff, 0, toCopy);
+			}
+			else
+				lastReturnData.clear();
+			push(1);
+			break;
+		}
+		case Instruction::RETURN:
+		{
+			u256 const offArg = pop();
+			u256 const szArg = pop();
+			size_t const off = ensureMemRange(offArg, szArg);
+			size_t const sz = static_cast<size_t>(szArg);
+			if (sz > 0)
+				res.output.assign(
+					memory.begin() + static_cast<ptrdiff_t>(off),
+					memory.begin() + static_cast<ptrdiff_t>(off + sz)
+				);
+			res.stopKind = TvmStopKind::Return;
+			return res;
+		}
+		case Instruction::REVERT:
+		{
+			u256 const offArg = pop();
+			u256 const szArg = pop();
+			size_t const off = ensureMemRange(offArg, szArg);
+			size_t const sz = static_cast<size_t>(szArg);
+			if (sz > 0)
+				res.output.assign(
+					memory.begin() + static_cast<ptrdiff_t>(off),
+					memory.begin() + static_cast<ptrdiff_t>(off + sz)
+				);
+			res.stopKind = TvmStopKind::Revert;
+			return res;
+		}
+		case Instruction::INVALID:
+			res.stopKind = TvmStopKind::Invalid;
+			return res;
+		default:
+			BOOST_FAIL("Unsupported opcode in TVM behavioral check: 0x" + util::toHex(bytes{rawOp}));
+		}
+	}
+	BOOST_FAIL("TVM behavioral check exceeded step limit");
+	return res;
 }
 
 } // end anonymous namespace
@@ -767,6 +1366,629 @@ contract C {
 		BOOST_CHECK_EQUAL(runtimeFor("uint24(x)"), cleaned);
 		BOOST_CHECK(runtimeFor("x") != cleaned);
 	}
+}
+
+BOOST_AUTO_TEST_CASE(tron_create_ecrecover_address_cleanup)
+{
+	std::string const sourceCode = R"(
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.0;
+contract Child {
+    constructor(bool fail) {
+        require(!fail, "boom");
+    }
+}
+contract CreateOnly {
+    function createRaw() external returns (uint256 raw) {
+        Child c = new Child(false);
+        assembly { raw := c }
+    }
+}
+contract Create2Only {
+    function create2Raw(bytes32 salt) external returns (uint256 raw) {
+        Child c = new Child{salt: salt}(false);
+        assembly { raw := c }
+    }
+}
+contract TryCreateOnly {
+    function tryCreateRaw(bool fail) external returns (bool ok, uint256 raw) {
+        try new Child(fail) returns (Child c) {
+            ok = true;
+            assembly { raw := c }
+        } catch {
+            ok = false;
+        }
+    }
+}
+contract TryCreate2Only {
+    function tryCreate2Raw(bytes32 salt, bool fail) external returns (bool ok, uint256 raw) {
+        try new Child{salt: salt}(fail) returns (Child c) {
+            ok = true;
+            assembly { raw := c }
+        } catch {
+            ok = false;
+        }
+    }
+}
+contract EcrecoverOnly {
+    function ecrecoverRaw(bytes32 h, uint8 v, bytes32 r, bytes32 s) external pure returns (uint256 raw) {
+        address signer = ecrecover(h, v, r, s);
+        assembly { raw := signer }
+    }
+}
+contract ImmutableCreateOnly {
+    Child immutable immChild;
+
+    constructor() {
+        immChild = new Child(false);
+    }
+
+    function readRaw() external view returns (uint256 rawChild) {
+        Child c = immChild;
+        assembly { rawChild := c }
+    }
+}
+contract ImmutableEcrecoverOnly {
+    address immutable immSigner;
+
+    constructor(bytes32 h, uint8 v, bytes32 r, bytes32 s) {
+        immSigner = ecrecover(h, v, r, s);
+    }
+
+    function readRaw() external view returns (uint256 rawSigner) {
+        address s = immSigner;
+        assembly { rawSigner := s }
+    }
+}
+contract Sha256Only {
+    function checkSha256(bytes memory data) external pure returns (bytes32) {
+        return sha256(data);
+    }
+}
+contract Ripemd160Only {
+    function checkRipemd160(bytes memory data) external pure returns (bytes20) {
+        return ripemd160(data);
+    }
+}
+contract ValidateMultiSignOnly {
+    function checkMulti(uint256 p, bytes32 h) external view returns (bool) {
+        bytes[] memory sigs = new bytes[](0);
+        return validatemultisign(address(0), p, h, sigs);
+    }
+}
+contract BatchValidateSignOnly {
+    function checkBatch(bytes32 h) external view returns (bytes32) {
+        bytes[] memory sigs = new bytes[](0);
+        address[] memory addrs = new address[](0);
+        return batchvalidatesign(h, sigs, addrs);
+    }
+}
+)";
+	BOOST_TEST(!has160Mask("0xa0\nsub\n"));
+	BOOST_TEST(!has160Mask("0xffffffffffffffffffffffffffffffffffffffffffff\n"));
+	BOOST_TEST(has160Mask("0xffffffffffffffffffffffffffffffffffffffff\n"));
+	BOOST_TEST(has160Mask("0x01\ndup1\n0xa0\nshl\nsub\nand\n"));
+
+	for (bool viaIR: {false, true})
+		for (bool optimize: {false, true})
+		{
+			Json input = createLanguageAndSourcesSection("Solidity", {{"A.sol", sourceCode}});
+			input["settings"]["viaIR"] = viaIR;
+			input["settings"]["optimizer"]["enabled"] = optimize;
+			input["settings"]["debug"]["debugInfo"] = Json::array();
+			input["settings"]["outputSelection"]["*"]["*"] =
+				viaIR
+					? Json::array({"ir", "irOptimized", "evm.assembly", "evm.deployedBytecode.object"})
+					: Json::array({"evm.assembly", "evm.deployedBytecode.object"});
+			Json const output = compile(input.dump());
+			BOOST_REQUIRE(containsAtMostWarnings(output));
+
+			auto const& contracts = output["contracts"]["A.sol"];
+			// Every isolated single-producer contract (with no public getters or typed address
+			// parameters) must emit a 160-bit mask in both Legacy and via-IR.
+			for (std::string const& name: {
+				std::string("CreateOnly"),
+				std::string("Create2Only"),
+				std::string("TryCreateOnly"),
+				std::string("TryCreate2Only"),
+				std::string("EcrecoverOnly"),
+				std::string("ImmutableCreateOnly"),
+				std::string("ImmutableEcrecoverOnly")
+			})
+			{
+				std::string const asmText = stripLineComments(
+					contracts[name]["evm"]["assembly"].get<std::string>()
+				);
+				BOOST_TEST_MESSAGE(
+					name + " viaIR=" + std::to_string(viaIR) + " opt=" + std::to_string(optimize)
+				);
+				BOOST_TEST(has160Mask(asmText));
+			}
+
+			// Verify inline assembly ordering (raw create/create2 drives branch `jumpi` BEFORE
+			// any 160-bit mask) and post-staticcall isolation whenever cleanup is inlined
+			// (Legacy unoptimized/optimized and via-IR optimized).
+			// Unoptimized via-IR calls out-of-line `cleanup_t_address(...)` and is verified on IR below.
+			if (!viaIR || optimize)
+			{
+				for (auto const& [name, op]: std::vector<std::pair<std::string, std::string>>{
+					{"CreateOnly", "create\n"},
+					{"Create2Only", "create2\n"},
+					{"TryCreateOnly", "create\n"},
+					{"TryCreate2Only", "create2\n"},
+					{"ImmutableCreateOnly", "create\n"}
+				})
+				{
+					std::string const asmText = stripLineComments(
+						contracts[name]["evm"]["assembly"].get<std::string>()
+					);
+					size_t const opPos = asmText.find(op);
+					BOOST_REQUIRE_MESSAGE(opPos != std::string::npos, name + " missing " + op);
+					size_t const jumpiPos = asmText.find("jumpi", opPos);
+					size_t const maskPos = find160MaskPos(asmText, opPos);
+					BOOST_REQUIRE_MESSAGE(jumpiPos != std::string::npos, name + " missing jumpi");
+					BOOST_REQUIRE_MESSAGE(maskPos != std::string::npos, name + " missing 160-bit mask");
+					BOOST_TEST_MESSAGE(
+						name + " order viaIR=" + std::to_string(viaIR) + " opt=" + std::to_string(optimize)
+					);
+					BOOST_TEST(opPos < jumpiPos);
+					// No 160-bit mask may appear between create/create2 and its raw-result branch.
+					BOOST_TEST(jumpiPos < maskPos);
+				}
+
+				// Sha256Only has no address types at all: whole assembly must contain zero 160-bit masks.
+				std::string const shaAsm = stripLineComments(
+					contracts["Sha256Only"]["evm"]["assembly"].get<std::string>()
+				);
+				BOOST_TEST(!has160Mask(shaAsm));
+
+				// For staticcall-based precompiles, slice from `staticcall` through the function
+				// return (`jump\t` / `jump\n` / `return\n`, never stopping at `returndatasize` or `jumpi`).
+				auto extractPostStaticcall = [](std::string const& _asmText) {
+					size_t const scPos = _asmText.find("staticcall");
+					BOOST_REQUIRE(scPos != std::string::npos);
+					size_t const nextJumpOut = _asmText.find("jump\t", scPos);
+					size_t const nextJumpNl = _asmText.find("jump\n", scPos);
+					size_t const nextRetNl = _asmText.find("return\n", scPos);
+					size_t const nextRetParen = _asmText.find("return(", scPos);
+					size_t endPos = _asmText.size();
+					for (size_t candidate: {nextJumpOut, nextJumpNl, nextRetNl, nextRetParen})
+						if (candidate != std::string::npos && candidate < endPos)
+							endPos = candidate;
+					return _asmText.substr(scPos, endPos - scPos);
+				};
+
+				std::string const ecPostSc = extractPostStaticcall(
+					stripLineComments(contracts["EcrecoverOnly"]["evm"]["assembly"].get<std::string>())
+				);
+				BOOST_TEST(has160Mask(ecPostSc));
+
+				for (std::string const& name: {
+					std::string("ValidateMultiSignOnly"),
+					std::string("BatchValidateSignOnly")
+				})
+				{
+					std::string const asmText = stripLineComments(
+						contracts[name]["evm"]["assembly"].get<std::string>()
+					);
+					std::string const postSc = extractPostStaticcall(asmText);
+					BOOST_TEST_MESSAGE(
+						name + " isolation viaIR=" + std::to_string(viaIR) + " opt=" + std::to_string(optimize)
+					);
+					BOOST_TEST(postSc.find("mload") != std::string::npos);
+					BOOST_TEST(!has160Mask(postSc));
+				}
+			}
+
+			if (viaIR && !optimize)
+			{
+				auto verifyCreateOrder = [&](
+					std::string const& _contractName,
+					std::string const& _op,
+					bool _isTry
+				) {
+					std::string const ir = stripLineComments(
+						contracts[_contractName]["ir"].get<std::string>()
+					);
+					size_t const opPos = ir.find(":= " + _op + "(");
+					BOOST_REQUIRE_MESSAGE(opPos != std::string::npos, _contractName + " missing " + _op);
+					size_t const letPos = ir.rfind("let ", opPos);
+					BOOST_REQUIRE(letPos != std::string::npos);
+					std::string const varName = ir.substr(letPos + 4, opPos - (letPos + 4) - 1);
+					std::string const checkToken = _isTry
+						? ":= iszero(iszero(" + varName + "))"
+						: "if iszero(" + varName + ")";
+					std::string const cleanToken = varName + " := cleanup_t_address(" + varName + ")";
+					size_t const checkPos = ir.find(checkToken, opPos);
+					size_t const cleanPos = ir.find(cleanToken, opPos);
+					BOOST_REQUIRE_MESSAGE(
+						checkPos != std::string::npos, _contractName + " missing raw zero check"
+					);
+					BOOST_REQUIRE_MESSAGE(
+						cleanPos != std::string::npos, _contractName + " missing cleanup"
+					);
+					BOOST_TEST(checkPos < cleanPos);
+				};
+
+				verifyCreateOrder("CreateOnly", "create", false);
+				verifyCreateOrder("Create2Only", "create2", false);
+				verifyCreateOrder("TryCreateOnly", "create", true);
+				verifyCreateOrder("TryCreate2Only", "create2", true);
+				verifyCreateOrder("ImmutableCreateOnly", "create", false);
+
+				for (std::string const& name: {
+					std::string("EcrecoverOnly"),
+					std::string("ImmutableEcrecoverOnly")
+				})
+				{
+					std::string const ir = stripLineComments(
+						contracts[name]["ir"].get<std::string>()
+					);
+					BOOST_TEST(ir.find("cleanup_t_address(mload(0))") != std::string::npos);
+				}
+
+				for (std::string const& name: {
+					std::string("Sha256Only"),
+					std::string("ValidateMultiSignOnly"),
+					std::string("BatchValidateSignOnly")
+				})
+				{
+					std::string const ir = stripLineComments(
+						contracts[name]["ir"].get<std::string>()
+					);
+					BOOST_TEST(ir.find("cleanup_t_address(mload(0))") == std::string::npos);
+				}
+
+				std::string const ripemdIr = stripLineComments(
+					contracts["Ripemd160Only"]["ir"].get<std::string>()
+				);
+				BOOST_TEST(ripemdIr.find("cleanup_t_address(mload(0))") == std::string::npos);
+				BOOST_TEST(ripemdIr.find("shift_left_96(mload(0))") != std::string::npos);
+			}
+
+			if (viaIR && optimize)
+			{
+				for (std::string const& name: {
+					std::string("CreateOnly"),
+					std::string("Create2Only"),
+					std::string("TryCreateOnly"),
+					std::string("TryCreate2Only"),
+					std::string("EcrecoverOnly"),
+					std::string("ImmutableCreateOnly"),
+					std::string("ImmutableEcrecoverOnly")
+				})
+				{
+					std::string const irOpt = stripLineComments(
+						contracts[name]["irOptimized"].get<std::string>()
+					);
+					BOOST_TEST_MESSAGE(name + " irOptimized");
+					BOOST_TEST(has160Mask(irOpt));
+				}
+				std::string const immCreateOpt = stripLineComments(
+					contracts["ImmutableCreateOnly"]["irOptimized"].get<std::string>()
+				);
+				BOOST_TEST(immCreateOpt.find("setimmutable(") != std::string::npos);
+				BOOST_TEST(immCreateOpt.find(", create(") == std::string::npos);
+
+				std::string const immEcOpt = stripLineComments(
+					contracts["ImmutableEcrecoverOnly"]["irOptimized"].get<std::string>()
+				);
+				BOOST_TEST(immEcOpt.find("setimmutable(") != std::string::npos);
+				BOOST_TEST(immEcOpt.find(", mload(0))") == std::string::npos);
+			}
+		}
+}
+
+BOOST_AUTO_TEST_CASE(tron_create_ecrecover_tvm_behavior)
+{
+	std::string const sourceCode = R"(
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.0;
+contract Child {}
+contract CreateBehavior {
+    function createRaw() external returns (uint256 raw) {
+        Child c = new Child();
+        assembly { raw := c }
+    }
+}
+contract Create2Behavior {
+    function create2Raw(bytes32 salt) external returns (uint256 raw) {
+        Child c = new Child{salt: salt}();
+        assembly { raw := c }
+    }
+}
+contract TryCreateBehavior {
+    function tryCreateRaw() external returns (bool ok, uint256 raw, bytes memory reason) {
+        try new Child() returns (Child c) {
+            ok = true;
+            assembly { raw := c }
+        } catch (bytes memory err) {
+            ok = false;
+            reason = err;
+        }
+    }
+}
+contract TryCreate2Behavior {
+    function tryCreate2Raw(bytes32 salt) external returns (bool ok, uint256 raw, bytes memory reason) {
+        try new Child{salt: salt}() returns (Child c) {
+            ok = true;
+            assembly { raw := c }
+        } catch (bytes memory err) {
+            ok = false;
+            reason = err;
+        }
+    }
+}
+contract EcrecoverBehavior {
+    function ecrecoverRaw(bytes32 h, uint8 v, bytes32 r, bytes32 s) external pure returns (uint256 raw) {
+        assembly {
+            // Seed both via-IR scratch slot 0 and legacy's upcoming free-memory slot so an empty
+            // ecrecover return must rely on Solidity's own zero-initialization.
+            mstore(0x00, 0x410000000000000000000000deadbeefdeadbeefdeadbeefdeadbeefdeadbeef)
+            let fp := mload(0x40)
+            mstore(fp, 0x410000000000000000000000deadbeefdeadbeefdeadbeefdeadbeefdeadbeef)
+            mstore(add(fp, 0x20), 0x410000000000000000000000deadbeefdeadbeefdeadbeefdeadbeefdeadbeef)
+        }
+        address signer = ecrecover(h, v, r, s);
+        assembly { raw := signer }
+    }
+}
+contract ImmutableCreateBehavior {
+    Child immutable immChild;
+
+    constructor() {
+        immChild = new Child();
+    }
+
+    function readRaw() external view returns (uint256 rawChild) {
+        Child c = immChild;
+        assembly { rawChild := c }
+    }
+}
+contract ImmutableEcrecoverBehavior {
+    address immutable immSigner;
+
+    constructor(bytes32 h, uint8 v, bytes32 r, bytes32 s) {
+        assembly {
+            mstore(0x00, 0x410000000000000000000000deadbeefdeadbeefdeadbeefdeadbeefdeadbeef)
+            let fp := mload(0x40)
+            mstore(fp, 0x410000000000000000000000deadbeefdeadbeefdeadbeefdeadbeefdeadbeef)
+            mstore(add(fp, 0x20), 0x410000000000000000000000deadbeefdeadbeefdeadbeefdeadbeefdeadbeef)
+        }
+        immSigner = ecrecover(h, v, r, s);
+    }
+
+    function readRaw() external view returns (uint256 rawSigner) {
+        address s = immSigner;
+        assembly { rawSigner := s }
+    }
+}
+)";
+	auto encodeCall = [](std::string const& _sig, std::vector<u256> const& _words) -> bytes {
+		util::FixedHash<32> const hash = util::keccak256(_sig);
+		bytes data(hash.data(), hash.data() + 4);
+		for (u256 const& w: _words)
+		{
+			bytes const encoded = toBigEndian(w);
+			data.insert(data.end(), encoded.begin(), encoded.end());
+		}
+		return data;
+	};
+	auto decodeWord = [](bytes const& _out, size_t _wordIdx) -> u256 {
+		BOOST_REQUIRE(_out.size() >= (_wordIdx + 1) * 32);
+		return fromBigEndian<u256>(bytesConstRef(_out.data() + _wordIdx * 32, 32));
+	};
+	auto decodeBytesField = [&](bytes const& _out, size_t _offsetWordIdx) -> bytes {
+		u256 const offVal = decodeWord(_out, _offsetWordIdx);
+		BOOST_REQUIRE(offVal <= u256(_out.size()));
+		size_t const off = static_cast<size_t>(offVal);
+		BOOST_REQUIRE(_out.size() - off >= 32);
+		u256 const lenVal = fromBigEndian<u256>(bytesConstRef(_out.data() + off, 32));
+		BOOST_REQUIRE(lenVal <= u256(_out.size() - off - 32));
+		size_t const len = static_cast<size_t>(lenVal);
+		return bytes(
+			_out.begin() + static_cast<ptrdiff_t>(off + 32),
+			_out.begin() + static_cast<ptrdiff_t>(off + 32 + len)
+		);
+	};
+
+	u256 const cleanChild("0x11223344556677889900aabbccddeeff12345678");
+	u256 const tronChild = (u256(0x41) << 160) | cleanChild;
+	u256 const nonZeroZeroLow = u256(0x41) << 160;
+	u256 const cleanSigner("0xdeadbeef00112233445566778899aabbccddeeff");
+	u256 const tronSigner = (u256(0x41) << 160) | cleanSigner;
+	u256 const sampleSalt("0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20");
+	bytes const sampleRevertData = util::fromHex("08c379a0deadbeef");
+	std::vector<u256> const sampleSigArgs{
+		u256("0x1111111111111111111111111111111111111111111111111111111111111111"),
+		u256(27),
+		u256("0x2222222222222222222222222222222222222222222222222222222222222222"),
+		u256("0x3333333333333333333333333333333333333333333333333333333333333333")
+	};
+
+	for (bool viaIR: {false, true})
+		for (bool optimize: {false, true})
+			BOOST_TEST_CONTEXT("viaIR=" << viaIR << " optimize=" << optimize)
+			{
+				Json input = createLanguageAndSourcesSection("Solidity", {{"A.sol", sourceCode}});
+			input["settings"]["viaIR"] = viaIR;
+			input["settings"]["optimizer"]["enabled"] = optimize;
+			input["settings"]["debug"]["debugInfo"] = Json::array();
+			input["settings"]["outputSelection"]["*"]["*"] =
+				Json::array({"evm.bytecode.object", "evm.deployedBytecode.object"});
+			Json const output = compile(input.dump());
+			BOOST_REQUIRE(containsAtMostWarnings(output));
+
+			auto const& contracts = output["contracts"]["A.sol"];
+			auto runtimeOf = [&](std::string const& _name) -> bytes {
+				return util::fromHex(contracts[_name]["evm"]["deployedBytecode"]["object"].get<std::string>());
+			};
+			auto creationOf = [&](std::string const& _name) -> bytes {
+				return util::fromHex(contracts[_name]["evm"]["bytecode"]["object"].get<std::string>());
+			};
+
+			BOOST_TEST_CONTEXT("CreateBehavior")
+			{
+				bytes const rt = runtimeOf("CreateBehavior");
+				bytes const call = encodeCall("createRaw()", {});
+
+				TvmExecResult const ok = executeTvmBytecode(rt, call, TvmStubConfig{tronChild, {}, std::nullopt});
+				BOOST_TEST((ok.stopKind == TvmStopKind::Return));
+				BOOST_TEST(ok.createCount == 1u);
+				BOOST_TEST(decodeWord(ok.output, 0) == cleanChild);
+
+				TvmExecResult const sentinel = executeTvmBytecode(rt, call, TvmStubConfig{nonZeroZeroLow, {}, std::nullopt});
+				BOOST_TEST((sentinel.stopKind == TvmStopKind::Return));
+				BOOST_TEST(sentinel.createCount == 1u);
+				BOOST_TEST(decodeWord(sentinel.output, 0) == u256(0));
+
+				TvmExecResult const fail = executeTvmBytecode(rt, call, TvmStubConfig{0, sampleRevertData, std::nullopt});
+				BOOST_TEST((fail.stopKind == TvmStopKind::Revert));
+				BOOST_TEST(fail.createCount == 1u);
+				BOOST_TEST(fail.output == sampleRevertData);
+			}
+
+			BOOST_TEST_CONTEXT("Create2Behavior")
+			{
+				bytes const rt = runtimeOf("Create2Behavior");
+				bytes const call = encodeCall("create2Raw(bytes32)", {sampleSalt});
+
+				TvmExecResult const ok = executeTvmBytecode(rt, call, TvmStubConfig{tronChild, {}, std::nullopt});
+				BOOST_TEST((ok.stopKind == TvmStopKind::Return));
+				BOOST_TEST(ok.create2Count == 1u);
+				BOOST_TEST(decodeWord(ok.output, 0) == cleanChild);
+
+				TvmExecResult const sentinel = executeTvmBytecode(rt, call, TvmStubConfig{nonZeroZeroLow, {}, std::nullopt});
+				BOOST_TEST((sentinel.stopKind == TvmStopKind::Return));
+				BOOST_TEST(sentinel.create2Count == 1u);
+				BOOST_TEST(decodeWord(sentinel.output, 0) == u256(0));
+
+				TvmExecResult const fail = executeTvmBytecode(rt, call, TvmStubConfig{0, sampleRevertData, std::nullopt});
+				BOOST_TEST((fail.stopKind == TvmStopKind::Revert));
+				BOOST_TEST(fail.create2Count == 1u);
+				BOOST_TEST(fail.output == sampleRevertData);
+			}
+
+			BOOST_TEST_CONTEXT("TryCreateBehavior")
+			{
+				bytes const rt = runtimeOf("TryCreateBehavior");
+				bytes const call = encodeCall("tryCreateRaw()", {});
+
+				TvmExecResult const ok = executeTvmBytecode(rt, call, TvmStubConfig{tronChild, {}, std::nullopt});
+				BOOST_TEST((ok.stopKind == TvmStopKind::Return));
+				BOOST_TEST(ok.createCount == 1u);
+				BOOST_TEST(decodeWord(ok.output, 0) == u256(1));
+				BOOST_TEST(decodeWord(ok.output, 1) == cleanChild);
+				BOOST_TEST(decodeBytesField(ok.output, 2).empty());
+
+				TvmExecResult const sentinel = executeTvmBytecode(rt, call, TvmStubConfig{nonZeroZeroLow, {}, std::nullopt});
+				BOOST_TEST((sentinel.stopKind == TvmStopKind::Return));
+				BOOST_TEST(sentinel.createCount == 1u);
+				BOOST_TEST(decodeWord(sentinel.output, 0) == u256(1));
+				BOOST_TEST(decodeWord(sentinel.output, 1) == u256(0));
+				BOOST_TEST(decodeBytesField(sentinel.output, 2).empty());
+
+				TvmExecResult const caught = executeTvmBytecode(rt, call, TvmStubConfig{0, sampleRevertData, std::nullopt});
+				BOOST_TEST((caught.stopKind == TvmStopKind::Return));
+				BOOST_TEST(caught.createCount == 1u);
+				BOOST_TEST(decodeWord(caught.output, 0) == u256(0));
+				BOOST_TEST(decodeWord(caught.output, 1) == u256(0));
+				BOOST_TEST(decodeBytesField(caught.output, 2) == sampleRevertData);
+			}
+
+			BOOST_TEST_CONTEXT("TryCreate2Behavior")
+			{
+				bytes const rt = runtimeOf("TryCreate2Behavior");
+				bytes const call = encodeCall("tryCreate2Raw(bytes32)", {sampleSalt});
+
+				TvmExecResult const ok = executeTvmBytecode(rt, call, TvmStubConfig{tronChild, {}, std::nullopt});
+				BOOST_TEST((ok.stopKind == TvmStopKind::Return));
+				BOOST_TEST(ok.create2Count == 1u);
+				BOOST_TEST(decodeWord(ok.output, 0) == u256(1));
+				BOOST_TEST(decodeWord(ok.output, 1) == cleanChild);
+				BOOST_TEST(decodeBytesField(ok.output, 2).empty());
+
+				TvmExecResult const sentinel = executeTvmBytecode(rt, call, TvmStubConfig{nonZeroZeroLow, {}, std::nullopt});
+				BOOST_TEST((sentinel.stopKind == TvmStopKind::Return));
+				BOOST_TEST(sentinel.create2Count == 1u);
+				BOOST_TEST(decodeWord(sentinel.output, 0) == u256(1));
+				BOOST_TEST(decodeWord(sentinel.output, 1) == u256(0));
+				BOOST_TEST(decodeBytesField(sentinel.output, 2).empty());
+
+				TvmExecResult const caught = executeTvmBytecode(rt, call, TvmStubConfig{0, sampleRevertData, std::nullopt});
+				BOOST_TEST((caught.stopKind == TvmStopKind::Return));
+				BOOST_TEST(caught.create2Count == 1u);
+				BOOST_TEST(decodeWord(caught.output, 0) == u256(0));
+				BOOST_TEST(decodeWord(caught.output, 1) == u256(0));
+				BOOST_TEST(decodeBytesField(caught.output, 2) == sampleRevertData);
+			}
+
+			BOOST_TEST_CONTEXT("EcrecoverBehavior")
+			{
+				bytes const rt = runtimeOf("EcrecoverBehavior");
+				bytes const call = encodeCall("ecrecoverRaw(bytes32,uint8,bytes32,bytes32)", sampleSigArgs);
+
+				TvmExecResult const ok = executeTvmBytecode(rt, call, TvmStubConfig{0, {}, tronSigner});
+				BOOST_TEST((ok.stopKind == TvmStopKind::Return));
+				BOOST_TEST(ok.ecrecoverCount == 1u);
+				BOOST_TEST(decodeWord(ok.output, 0) == cleanSigner);
+
+				TvmExecResult const empty = executeTvmBytecode(rt, call, TvmStubConfig{0, {}, std::nullopt});
+				BOOST_TEST((empty.stopKind == TvmStopKind::Return));
+				BOOST_TEST(empty.ecrecoverCount == 1u);
+				BOOST_TEST(decodeWord(empty.output, 0) == u256(0));
+			}
+
+			BOOST_TEST_CONTEXT("ImmutableCreateBehavior")
+			{
+				bytes const init = creationOf("ImmutableCreateBehavior");
+				bytes const readCall = encodeCall("readRaw()", {});
+
+				TvmExecResult const deployOk = executeTvmBytecode(init, {}, TvmStubConfig{tronChild, {}, std::nullopt});
+				BOOST_REQUIRE((deployOk.stopKind == TvmStopKind::Return));
+				BOOST_TEST(deployOk.createCount == 1u);
+				TvmExecResult const readOk = executeTvmBytecode(deployOk.output, readCall, TvmStubConfig{});
+				BOOST_TEST((readOk.stopKind == TvmStopKind::Return));
+				BOOST_TEST(decodeWord(readOk.output, 0) == cleanChild);
+
+				TvmExecResult const deploySentinel = executeTvmBytecode(init, {}, TvmStubConfig{nonZeroZeroLow, {}, std::nullopt});
+				BOOST_REQUIRE((deploySentinel.stopKind == TvmStopKind::Return));
+				BOOST_TEST(deploySentinel.createCount == 1u);
+				TvmExecResult const readSentinel = executeTvmBytecode(deploySentinel.output, readCall, TvmStubConfig{});
+				BOOST_TEST((readSentinel.stopKind == TvmStopKind::Return));
+				BOOST_TEST(decodeWord(readSentinel.output, 0) == u256(0));
+
+				TvmExecResult const deployFail = executeTvmBytecode(init, {}, TvmStubConfig{0, sampleRevertData, std::nullopt});
+				BOOST_TEST((deployFail.stopKind == TvmStopKind::Revert));
+				BOOST_TEST(deployFail.createCount == 1u);
+				BOOST_TEST(deployFail.output == sampleRevertData);
+			}
+
+			BOOST_TEST_CONTEXT("ImmutableEcrecoverBehavior")
+			{
+				bytes init = creationOf("ImmutableEcrecoverBehavior");
+				for (u256 const& w: sampleSigArgs)
+				{
+					bytes const encoded = toBigEndian(w);
+					init.insert(init.end(), encoded.begin(), encoded.end());
+				}
+				bytes const readCall = encodeCall("readRaw()", {});
+
+				TvmExecResult const deployOk = executeTvmBytecode(init, {}, TvmStubConfig{0, {}, tronSigner});
+				BOOST_REQUIRE((deployOk.stopKind == TvmStopKind::Return));
+				BOOST_TEST(deployOk.ecrecoverCount == 1u);
+				TvmExecResult const readOk = executeTvmBytecode(deployOk.output, readCall, TvmStubConfig{});
+				BOOST_TEST((readOk.stopKind == TvmStopKind::Return));
+				BOOST_TEST(decodeWord(readOk.output, 0) == cleanSigner);
+
+				TvmExecResult const deployEmpty = executeTvmBytecode(init, {}, TvmStubConfig{0, {}, std::nullopt});
+				BOOST_REQUIRE((deployEmpty.stopKind == TvmStopKind::Return));
+				BOOST_TEST(deployEmpty.ecrecoverCount == 1u);
+				TvmExecResult const readEmpty = executeTvmBytecode(deployEmpty.output, readCall, TvmStubConfig{});
+				BOOST_TEST((readEmpty.stopKind == TvmStopKind::Return));
+				BOOST_TEST(decodeWord(readEmpty.output, 0) == u256(0));
+			}
+		}
 }
 
 BOOST_AUTO_TEST_CASE(compilation_error)
