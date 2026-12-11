@@ -1835,8 +1835,7 @@ BOOST_AUTO_TEST_CASE(cse_remove_unwanted_masking_of_address)
 	std::vector<Instruction> ops{
 		Instruction::ADDRESS,
 		Instruction::CALLER,
-		Instruction::ORIGIN,
-		Instruction::COINBASE
+		Instruction::ORIGIN
 	};
 	for (auto const& op: ops)
 	{
@@ -1878,26 +1877,29 @@ BOOST_AUTO_TEST_CASE(cse_remove_unwanted_masking_of_address)
 		});
 	}
 
-	// leave other opcodes untouched
-	checkCSE({
-		u256("0xffffffffffffffffffffffffffffffffffffffff"),
-		Instruction::CALLVALUE,
-		Instruction::AND
-	}, {
-		Instruction::CALLVALUE,
-		u256("0xffffffffffffffffffffffffffffffffffffffff"),
-		Instruction::AND
-	});
+	// leave other opcodes (including TRON 21-byte COINBASE) untouched
+	for (auto const& op: {Instruction::CALLVALUE, Instruction::COINBASE})
+	{
+		checkCSE({
+			u256("0xffffffffffffffffffffffffffffffffffffffff"),
+			op,
+			Instruction::AND
+		}, {
+			op,
+			u256("0xffffffffffffffffffffffffffffffffffffffff"),
+			Instruction::AND
+		});
 
-	checkCSE({
-		Instruction::CALLVALUE,
-		u256("0xffffffffffffffffffffffffffffffffffffffff"),
-		Instruction::AND
-	}, {
-		u256("0xffffffffffffffffffffffffffffffffffffffff"),
-		Instruction::CALLVALUE,
-		Instruction::AND
-	});
+		checkCSE({
+			op,
+			u256("0xffffffffffffffffffffffffffffffffffffffff"),
+			Instruction::AND
+		}, {
+			u256("0xffffffffffffffffffffffffffffffffffffffff"),
+			op,
+			Instruction::AND
+		});
+	}
 }
 
 BOOST_AUTO_TEST_CASE(cse_replace_too_large_shift)
