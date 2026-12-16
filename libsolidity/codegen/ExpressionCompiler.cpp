@@ -811,11 +811,15 @@ bool ExpressionCompiler::visit(FunctionCall const& _functionCall)
 				// If this is a try call, return "<address> 1" in the success case and
 				// "0" in the error case.
 				AssemblyItem errorCase = m_context.appendConditionalJump();
+				utils().convertType(*TypeProvider::address(), *TypeProvider::address(), true);
 				m_context << u256(1);
 				m_context << errorCase;
 			}
 			else
+			{
 				m_context.appendConditionalRevert(true);
+				utils().convertType(*TypeProvider::address(), *TypeProvider::address(), true);
+			}
 			break;
 		}
 		case FunctionType::Kind::SetGas:
@@ -2278,7 +2282,10 @@ bool ExpressionCompiler::visit(MemberAccess const& _memberAccess)
 			m_context << Instruction::POP;
 		}
 		else if (member == "coinbase")
+		{
 			m_context << Instruction::COINBASE;
+			utils().convertType(*TypeProvider::payableAddress(), *TypeProvider::payableAddress(), true);
+		}
 		else if (member == "timestamp")
 			m_context << Instruction::TIMESTAMP;
 		else if (member == "difficulty" || member == "prevrandao")
@@ -2658,7 +2665,7 @@ bool ExpressionCompiler::visit(IndexRangeAccess const& _indexAccess)
 
 	Type const& baseType = *_indexAccess.baseExpression().annotation().type;
 
-	ArrayType const *arrayType = dynamic_cast<ArrayType const*>(&baseType);
+	ArrayType const* arrayType = dynamic_cast<ArrayType const*>(&baseType);
 	if (!arrayType)
 		if (ArraySliceType const* sliceType = dynamic_cast<ArraySliceType const*>(&baseType))
 			arrayType = &sliceType->arrayType();
@@ -3358,6 +3365,8 @@ void ExpressionCompiler::appendExternalFunctionCall(
 		m_context << u256(32);
 		utils().fetchFreeMemoryPointer();
 		m_context << Instruction::SUB << Instruction::MLOAD;
+		if (funKind == FunctionType::Kind::ECRecover)
+			utils().convertType(*TypeProvider::address(), *TypeProvider::address(), true);
 	}
 	else if (!returnTypes.empty())
 	{
