@@ -31,10 +31,10 @@
 #include <test/libsolidity/SemanticTest.h>
 #include <test/libsolidity/SMTCheckerTest.h>
 
+#include <test/libyul/ssa/ControlFlowGraphTest.h>
 #include <test/libyul/ssa/StackLayoutGeneratorTest.h>
 #include <test/libyul/ssa/StackShufflerTest.h>
 #include <test/libyul/ControlFlowGraphTest.h>
-#include <test/libyul/SSAControlFlowGraphTest.h>
 #include <test/libyul/EVMCodeTransformTest.h>
 #include <test/libyul/YulOptimizerTest.h>
 #include <test/libyul/CallGraphTest.h>
@@ -75,7 +75,7 @@ Testsuite const g_interactiveTestsuites[] = {
 	{"Yul Interpreter",             "libyul",      "yulInterpreterTests",           false, false, &yul::test::YulInterpreterTest::create},
 	{"Yul Object Compiler",         "libyul",      "objectCompiler",                false, false, &yul::test::ObjectCompilerTest::create},
 	{"Yul Control Flow Graph",      "libyul",      "yulControlFlowGraph",           false, false, &yul::test::ControlFlowGraphTest::create},
-	{"Yul SSA Control Flow Graph",  "libyul",      "yulSSAControlFlowGraph",        false, false, &yul::test::SSAControlFlowGraphTest::create},
+	{"Yul SSA Control Flow Graph",  "libyul",      "ssa/controlFlowGraph",          false, false, &yul::test::ssa::ControlFlowGraphTest::create},
 	{"Yul Call Graph",              "libyul",      "yulCallGraph",                  false, false, &yul::test::CallGraphTest::create},
 	{"Yul SSA StackShuffling",      "libyul",      "ssa/stackShuffler",             false, false, &yul::test::ssa::ShufflingTest::create},
 	{"Yul SSA StackLayoutGenerator","libyul",      "ssa/stackLayoutGenerator",      false, false, &yul::test::ssa::StackLayoutGeneratorTest::create},

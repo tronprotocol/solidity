@@ -3241,6 +3241,7 @@ std::string FunctionType::richIdentifier() const
 	case Kind::ABIDecode: id += "abidecode"; break;
 	case Kind::BlobHash: id += "blobhash"; break;
 	case Kind::MetaType: id += "metatype"; break;
+	case Kind::ERC7201: id += "erc7201"; break;
 	case Kind::Freeze: id += "freeze"; break;
 	case Kind::Unfreeze: id += "unfreeze"; break;
 	case Kind::FreezeExpireTime: id += "freezeExpireTime"; break;
@@ -3894,7 +3895,8 @@ bool FunctionType::isPure() const
 		m_kind == Kind::Wrap ||
 		m_kind == Kind::Unwrap ||
 		m_kind == Kind::BytesConcat ||
-		m_kind == Kind::StringConcat;
+		m_kind == Kind::StringConcat ||
+		m_kind == Kind::ERC7201;
 }
 
 TypePointers FunctionType::parseElementaryTypeVector(strings const& _types)

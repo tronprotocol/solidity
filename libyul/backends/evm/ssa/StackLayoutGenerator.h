@@ -32,10 +32,18 @@ class StackLayoutGenerator
 {
 public:
 	using Slot = StackSlot;
-	static SSACFGStackLayout generate(LivenessAnalysis const& _liveness, CallSites const& _callSites);
+	static SSACFGStackLayout generate(
+		LivenessAnalysis const& _liveness,
+		CallSites const& _callSites,
+		ControlFlowGraphs::FunctionGraphID _graphID
+	);
 
 private:
-	explicit StackLayoutGenerator(LivenessAnalysis const& _liveness, CallSites const& _callSites);
+	explicit StackLayoutGenerator(
+		LivenessAnalysis const& _liveness,
+		CallSites const& _callSites,
+		ControlFlowGraphs::FunctionGraphID _graphID
+	);
 
 	void defineStackIn(SSACFG::BlockId const& _blockId);
 	void visitBlock(SSACFG::BlockId const& _blockId);
@@ -43,8 +51,14 @@ private:
 	SSACFG const& m_cfg;
 	LivenessAnalysis const& m_liveness;
 	CallSites const& m_callSites;
+	ControlFlowGraphs::FunctionGraphID m_graphID;
+	bool m_hasFunctionReturnLabel;
 
 	std::unique_ptr<JunkAdmittingBlocksFinder> m_junkAdmittingBlocksFinder;
+	// Per-edge stack proposals for defineStackIn.
+	// m_inputStackProposalsPerBlock[blockId] contains (predecessorId, edgeStack) pairs
+	// representing the stack state flowing from each predecessor into the block.
+	std::vector<std::vector<std::pair<SSACFG::BlockId, StackData>>> m_inputStackProposalsPerBlock;
 	SSACFGStackLayout m_resultLayout;
 };
 

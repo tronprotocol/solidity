@@ -1271,6 +1271,7 @@ public:
 		TransferToken, ///< CALL, but without data and throws an error
 		TokenBalance, ///< TOKENBALANCE
 		KECCAK256, ///< KECCAK256
+		ERC7201, ///< erc7201(...)
 		Selfdestruct, ///< SELFDESTRUCT
 		Revert, ///< REVERT
 		ECRecover, ///< CALL to special contract for ecrecover

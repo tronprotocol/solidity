@@ -52,9 +52,109 @@
                             },
                             {
                                 "exit": {
-                                    "type": "Terminated"
+                                    "cond": "v2",
+                                    "targets": [
+                                        "Block5",
+                                        "Block4"
+                                    ],
+                                    "type": "ConditionalJump"
                                 },
                                 "id": "Block2",
+                                "instructions": [
+                                    {
+                                        "in": [],
+                                        "op": "calltokenid",
+                                        "out": [
+                                            "v2"
+                                        ]
+                                    }
+                                ],
+                                "liveness": {
+                                    "in": [
+                                        "v0"
+                                    ],
+                                    "out": [
+                                        "v0"
+                                    ]
+                                },
+                                "type": "BuiltinCall"
+                            },
+                            {
+                                "exit": {
+                                    "type": "Terminated"
+                                },
+                                "id": "Block1",
+                                "instructions": [
+                                    {
+                                        "in": [
+                                            "0x00",
+                                            "0x00"
+                                        ],
+                                        "op": "revert",
+                                        "out": []
+                                    }
+                                ],
+                                "liveness": {
+                                    "in": [],
+                                    "out": []
+                                },
+                                "type": "BuiltinCall"
+                            },
+                            {
+                                "exit": {
+                                    "cond": "v3",
+                                    "targets": [
+                                        "Block8",
+                                        "Block7"
+                                    ],
+                                    "type": "ConditionalJump"
+                                },
+                                "id": "Block5",
+                                "instructions": [
+                                    {
+                                        "in": [],
+                                        "op": "calltokenvalue",
+                                        "out": [
+                                            "v3"
+                                        ]
+                                    }
+                                ],
+                                "liveness": {
+                                    "in": [
+                                        "v0"
+                                    ],
+                                    "out": [
+                                        "v0"
+                                    ]
+                                },
+                                "type": "BuiltinCall"
+                            },
+                            {
+                                "exit": {
+                                    "type": "Terminated"
+                                },
+                                "id": "Block4",
+                                "instructions": [
+                                    {
+                                        "in": [
+                                            "0x00",
+                                            "0x00"
+                                        ],
+                                        "op": "revert",
+                                        "out": []
+                                    }
+                                ],
+                                "liveness": {
+                                    "in": [],
+                                    "out": []
+                                },
+                                "type": "BuiltinCall"
+                            },
+                            {
+                                "exit": {
+                                    "type": "Terminated"
+                                },
+                                "id": "Block8",
                                 "instructions": [
                                     {
                                         "in": [],
@@ -63,7 +163,7 @@
                                         ],
                                         "op": "datasize",
                                         "out": [
-                                            "v2"
+                                            "v4"
                                         ]
                                     },
                                     {
@@ -73,13 +173,13 @@
                                         ],
                                         "op": "dataoffset",
                                         "out": [
-                                            "v3"
+                                            "v5"
                                         ]
                                     },
                                     {
                                         "in": [
-                                            "v2",
-                                            "v3",
+                                            "v4",
+                                            "v5",
                                             "v0"
                                         ],
                                         "op": "codecopy",
@@ -87,7 +187,7 @@
                                     },
                                     {
                                         "in": [
-                                            "v2",
+                                            "v4",
                                             "v0"
                                         ],
                                         "op": "return",
@@ -106,7 +206,7 @@
                                 "exit": {
                                     "type": "Terminated"
                                 },
-                                "id": "Block1",
+                                "id": "Block7",
                                 "instructions": [
                                     {
                                         "in": [
@@ -309,7 +409,7 @@
                                     },
                                     {
                                         "exit": {
-                                            "cond": "v11",
+                                            "cond": "v8",
                                             "targets": [
                                                 "Block9",
                                                 "Block8"
@@ -319,39 +419,10 @@
                                         "id": "Block6",
                                         "instructions": [
                                             {
-                                                "in": [
-                                                    "0x03"
-                                                ],
-                                                "op": "not",
+                                                "in": [],
+                                                "op": "calltokenid",
                                                 "out": [
                                                     "v8"
-                                                ]
-                                            },
-                                            {
-                                                "in": [],
-                                                "op": "calldatasize",
-                                                "out": [
-                                                    "v9"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "v8",
-                                                    "v9"
-                                                ],
-                                                "op": "add",
-                                                "out": [
-                                                    "v10"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "0x00",
-                                                    "v10"
-                                                ],
-                                                "op": "slt",
-                                                "out": [
-                                                    "v11"
                                                 ]
                                             }
                                         ],
@@ -388,9 +459,138 @@
                                     },
                                     {
                                         "exit": {
-                                            "type": "Terminated"
+                                            "cond": "v9",
+                                            "targets": [
+                                                "Block12",
+                                                "Block11"
+                                            ],
+                                            "type": "ConditionalJump"
                                         },
                                         "id": "Block9",
+                                        "instructions": [
+                                            {
+                                                "in": [],
+                                                "op": "calltokenvalue",
+                                                "out": [
+                                                    "v9"
+                                                ]
+                                            }
+                                        ],
+                                        "liveness": {
+                                            "in": [
+                                                "v0"
+                                            ],
+                                            "out": [
+                                                "v0"
+                                            ]
+                                        },
+                                        "type": "BuiltinCall"
+                                    },
+                                    {
+                                        "exit": {
+                                            "type": "Terminated"
+                                        },
+                                        "id": "Block8",
+                                        "instructions": [
+                                            {
+                                                "in": [
+                                                    "0x00",
+                                                    "0x00"
+                                                ],
+                                                "op": "revert",
+                                                "out": []
+                                            }
+                                        ],
+                                        "liveness": {
+                                            "in": [],
+                                            "out": []
+                                        },
+                                        "type": "BuiltinCall"
+                                    },
+                                    {
+                                        "exit": {
+                                            "cond": "v13",
+                                            "targets": [
+                                                "Block15",
+                                                "Block14"
+                                            ],
+                                            "type": "ConditionalJump"
+                                        },
+                                        "id": "Block12",
+                                        "instructions": [
+                                            {
+                                                "in": [
+                                                    "0x03"
+                                                ],
+                                                "op": "not",
+                                                "out": [
+                                                    "v10"
+                                                ]
+                                            },
+                                            {
+                                                "in": [],
+                                                "op": "calldatasize",
+                                                "out": [
+                                                    "v11"
+                                                ]
+                                            },
+                                            {
+                                                "in": [
+                                                    "v10",
+                                                    "v11"
+                                                ],
+                                                "op": "add",
+                                                "out": [
+                                                    "v12"
+                                                ]
+                                            },
+                                            {
+                                                "in": [
+                                                    "0x00",
+                                                    "v12"
+                                                ],
+                                                "op": "slt",
+                                                "out": [
+                                                    "v13"
+                                                ]
+                                            }
+                                        ],
+                                        "liveness": {
+                                            "in": [
+                                                "v0"
+                                            ],
+                                            "out": [
+                                                "v0"
+                                            ]
+                                        },
+                                        "type": "BuiltinCall"
+                                    },
+                                    {
+                                        "exit": {
+                                            "type": "Terminated"
+                                        },
+                                        "id": "Block11",
+                                        "instructions": [
+                                            {
+                                                "in": [
+                                                    "0x00",
+                                                    "0x00"
+                                                ],
+                                                "op": "revert",
+                                                "out": []
+                                            }
+                                        ],
+                                        "liveness": {
+                                            "in": [],
+                                            "out": []
+                                        },
+                                        "type": "BuiltinCall"
+                                    },
+                                    {
+                                        "exit": {
+                                            "type": "Terminated"
+                                        },
+                                        "id": "Block15",
                                         "instructions": [
                                             {
                                                 "in": [
@@ -421,7 +621,7 @@
                                         "exit": {
                                             "type": "Terminated"
                                         },
-                                        "id": "Block8",
+                                        "id": "Block14",
                                         "instructions": [
                                             {
                                                 "in": [
@@ -499,9 +699,109 @@
                             },
                             {
                                 "exit": {
-                                    "type": "Terminated"
+                                    "cond": "v2",
+                                    "targets": [
+                                        "Block5",
+                                        "Block4"
+                                    ],
+                                    "type": "ConditionalJump"
                                 },
                                 "id": "Block2",
+                                "instructions": [
+                                    {
+                                        "in": [],
+                                        "op": "calltokenid",
+                                        "out": [
+                                            "v2"
+                                        ]
+                                    }
+                                ],
+                                "liveness": {
+                                    "in": [
+                                        "v0"
+                                    ],
+                                    "out": [
+                                        "v0"
+                                    ]
+                                },
+                                "type": "BuiltinCall"
+                            },
+                            {
+                                "exit": {
+                                    "type": "Terminated"
+                                },
+                                "id": "Block1",
+                                "instructions": [
+                                    {
+                                        "in": [
+                                            "0x00",
+                                            "0x00"
+                                        ],
+                                        "op": "revert",
+                                        "out": []
+                                    }
+                                ],
+                                "liveness": {
+                                    "in": [],
+                                    "out": []
+                                },
+                                "type": "BuiltinCall"
+                            },
+                            {
+                                "exit": {
+                                    "cond": "v3",
+                                    "targets": [
+                                        "Block8",
+                                        "Block7"
+                                    ],
+                                    "type": "ConditionalJump"
+                                },
+                                "id": "Block5",
+                                "instructions": [
+                                    {
+                                        "in": [],
+                                        "op": "calltokenvalue",
+                                        "out": [
+                                            "v3"
+                                        ]
+                                    }
+                                ],
+                                "liveness": {
+                                    "in": [
+                                        "v0"
+                                    ],
+                                    "out": [
+                                        "v0"
+                                    ]
+                                },
+                                "type": "BuiltinCall"
+                            },
+                            {
+                                "exit": {
+                                    "type": "Terminated"
+                                },
+                                "id": "Block4",
+                                "instructions": [
+                                    {
+                                        "in": [
+                                            "0x00",
+                                            "0x00"
+                                        ],
+                                        "op": "revert",
+                                        "out": []
+                                    }
+                                ],
+                                "liveness": {
+                                    "in": [],
+                                    "out": []
+                                },
+                                "type": "BuiltinCall"
+                            },
+                            {
+                                "exit": {
+                                    "type": "Terminated"
+                                },
+                                "id": "Block8",
                                 "instructions": [
                                     {
                                         "in": [],
@@ -510,7 +810,7 @@
                                         ],
                                         "op": "datasize",
                                         "out": [
-                                            "v2"
+                                            "v4"
                                         ]
                                     },
                                     {
@@ -520,13 +820,13 @@
                                         ],
                                         "op": "dataoffset",
                                         "out": [
-                                            "v3"
+                                            "v5"
                                         ]
                                     },
                                     {
                                         "in": [
-                                            "v2",
-                                            "v3",
+                                            "v4",
+                                            "v5",
                                             "v0"
                                         ],
                                         "op": "codecopy",
@@ -534,7 +834,7 @@
                                     },
                                     {
                                         "in": [
-                                            "v2",
+                                            "v4",
                                             "v0"
                                         ],
                                         "op": "return",
@@ -553,7 +853,7 @@
                                 "exit": {
                                     "type": "Terminated"
                                 },
-                                "id": "Block1",
+                                "id": "Block7",
                                 "instructions": [
                                     {
                                         "in": [
@@ -756,7 +1056,7 @@
                                     },
                                     {
                                         "exit": {
-                                            "cond": "v11",
+                                            "cond": "v8",
                                             "targets": [
                                                 "Block9",
                                                 "Block8"
@@ -766,39 +1066,10 @@
                                         "id": "Block6",
                                         "instructions": [
                                             {
-                                                "in": [
-                                                    "0x03"
-                                                ],
-                                                "op": "not",
+                                                "in": [],
+                                                "op": "calltokenid",
                                                 "out": [
                                                     "v8"
-                                                ]
-                                            },
-                                            {
-                                                "in": [],
-                                                "op": "calldatasize",
-                                                "out": [
-                                                    "v9"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "v8",
-                                                    "v9"
-                                                ],
-                                                "op": "add",
-                                                "out": [
-                                                    "v10"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "0x00",
-                                                    "v10"
-                                                ],
-                                                "op": "slt",
-                                                "out": [
-                                                    "v11"
                                                 ]
                                             }
                                         ],
@@ -835,7 +1106,7 @@
                                     },
                                     {
                                         "exit": {
-                                            "cond": "v16",
+                                            "cond": "v9",
                                             "targets": [
                                                 "Block12",
                                                 "Block11"
@@ -846,52 +1117,9 @@
                                         "instructions": [
                                             {
                                                 "in": [],
-                                                "literalArgs": [
-                                                    "C_19"
-                                                ],
-                                                "op": "datasize",
+                                                "op": "calltokenvalue",
                                                 "out": [
-                                                    "v12"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "v12",
-                                                    "v0"
-                                                ],
-                                                "op": "add",
-                                                "out": [
-                                                    "v13"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "v0",
-                                                    "v13"
-                                                ],
-                                                "op": "lt",
-                                                "out": [
-                                                    "v14"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "0xffffffffffffffff",
-                                                    "v13"
-                                                ],
-                                                "op": "gt",
-                                                "out": [
-                                                    "v15"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "v14",
-                                                    "v15"
-                                                ],
-                                                "op": "or",
-                                                "out": [
-                                                    "v16"
+                                                    "v9"
                                                 ]
                                             }
                                         ],
@@ -900,9 +1128,7 @@
                                                 "v0"
                                             ],
                                             "out": [
-                                                "v0",
-                                                "v13",
-                                                "v12"
+                                                "v0"
                                             ]
                                         },
                                         "type": "BuiltinCall"
@@ -930,7 +1156,7 @@
                                     },
                                     {
                                         "exit": {
-                                            "cond": "v21",
+                                            "cond": "v13",
                                             "targets": [
                                                 "Block15",
                                                 "Block14"
@@ -940,63 +1166,48 @@
                                         "id": "Block12",
                                         "instructions": [
                                             {
+                                                "in": [
+                                                    "0x03"
+                                                ],
+                                                "op": "not",
+                                                "out": [
+                                                    "v10"
+                                                ]
+                                            },
+                                            {
                                                 "in": [],
-                                                "literalArgs": [
-                                                    "C_19"
-                                                ],
-                                                "op": "dataoffset",
+                                                "op": "calldatasize",
                                                 "out": [
-                                                    "v18"
+                                                    "v11"
                                                 ]
                                             },
                                             {
                                                 "in": [
-                                                    "v12",
-                                                    "v18",
-                                                    "v0"
+                                                    "v10",
+                                                    "v11"
                                                 ],
-                                                "op": "datacopy",
-                                                "out": []
+                                                "op": "add",
+                                                "out": [
+                                                    "v12"
+                                                ]
                                             },
                                             {
                                                 "in": [
-                                                    "v0",
+                                                    "0x00",
+                                                    "v12"
+                                                ],
+                                                "op": "slt",
+                                                "out": [
                                                     "v13"
-                                                ],
-                                                "op": "sub",
-                                                "out": [
-                                                    "v19"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "v19",
-                                                    "v0",
-                                                    "0x00"
-                                                ],
-                                                "op": "create",
-                                                "out": [
-                                                    "v20"
-                                                ]
-                                            },
-                                            {
-                                                "in": [
-                                                    "v20"
-                                                ],
-                                                "op": "iszero",
-                                                "out": [
-                                                    "v21"
                                                 ]
                                             }
                                         ],
                                         "liveness": {
                                             "in": [
-                                                "v0",
-                                                "v13",
-                                                "v12"
+                                                "v0"
                                             ],
                                             "out": [
-                                                "v20"
+                                                "v0"
                                             ]
                                         },
                                         "type": "BuiltinCall"
@@ -1009,17 +1220,206 @@
                                         "instructions": [
                                             {
                                                 "in": [
-                                                    "0x4e487b71",
-                                                    "0xe0"
+                                                    "0x00",
+                                                    "0x00"
                                                 ],
-                                                "op": "shl",
+                                                "op": "revert",
+                                                "out": []
+                                            }
+                                        ],
+                                        "liveness": {
+                                            "in": [],
+                                            "out": []
+                                        },
+                                        "type": "BuiltinCall"
+                                    },
+                                    {
+                                        "exit": {
+                                            "cond": "v18",
+                                            "targets": [
+                                                "Block18",
+                                                "Block17"
+                                            ],
+                                            "type": "ConditionalJump"
+                                        },
+                                        "id": "Block15",
+                                        "instructions": [
+                                            {
+                                                "in": [],
+                                                "literalArgs": [
+                                                    "C_19"
+                                                ],
+                                                "op": "datasize",
+                                                "out": [
+                                                    "v14"
+                                                ]
+                                            },
+                                            {
+                                                "in": [
+                                                    "v14",
+                                                    "v0"
+                                                ],
+                                                "op": "add",
+                                                "out": [
+                                                    "v15"
+                                                ]
+                                            },
+                                            {
+                                                "in": [
+                                                    "v0",
+                                                    "v15"
+                                                ],
+                                                "op": "lt",
+                                                "out": [
+                                                    "v16"
+                                                ]
+                                            },
+                                            {
+                                                "in": [
+                                                    "0xffffffffffffffff",
+                                                    "v15"
+                                                ],
+                                                "op": "gt",
                                                 "out": [
                                                     "v17"
                                                 ]
                                             },
                                             {
                                                 "in": [
-                                                    "v17",
+                                                    "v16",
+                                                    "v17"
+                                                ],
+                                                "op": "or",
+                                                "out": [
+                                                    "v18"
+                                                ]
+                                            }
+                                        ],
+                                        "liveness": {
+                                            "in": [
+                                                "v0"
+                                            ],
+                                            "out": [
+                                                "v0",
+                                                "v15",
+                                                "v14"
+                                            ]
+                                        },
+                                        "type": "BuiltinCall"
+                                    },
+                                    {
+                                        "exit": {
+                                            "type": "Terminated"
+                                        },
+                                        "id": "Block14",
+                                        "instructions": [
+                                            {
+                                                "in": [
+                                                    "0x00",
+                                                    "0x00"
+                                                ],
+                                                "op": "revert",
+                                                "out": []
+                                            }
+                                        ],
+                                        "liveness": {
+                                            "in": [],
+                                            "out": []
+                                        },
+                                        "type": "BuiltinCall"
+                                    },
+                                    {
+                                        "exit": {
+                                            "cond": "v23",
+                                            "targets": [
+                                                "Block21",
+                                                "Block20"
+                                            ],
+                                            "type": "ConditionalJump"
+                                        },
+                                        "id": "Block18",
+                                        "instructions": [
+                                            {
+                                                "in": [],
+                                                "literalArgs": [
+                                                    "C_19"
+                                                ],
+                                                "op": "dataoffset",
+                                                "out": [
+                                                    "v20"
+                                                ]
+                                            },
+                                            {
+                                                "in": [
+                                                    "v14",
+                                                    "v20",
+                                                    "v0"
+                                                ],
+                                                "op": "datacopy",
+                                                "out": []
+                                            },
+                                            {
+                                                "in": [
+                                                    "v0",
+                                                    "v15"
+                                                ],
+                                                "op": "sub",
+                                                "out": [
+                                                    "v21"
+                                                ]
+                                            },
+                                            {
+                                                "in": [
+                                                    "v21",
+                                                    "v0",
+                                                    "0x00"
+                                                ],
+                                                "op": "create",
+                                                "out": [
+                                                    "v22"
+                                                ]
+                                            },
+                                            {
+                                                "in": [
+                                                    "v22"
+                                                ],
+                                                "op": "iszero",
+                                                "out": [
+                                                    "v23"
+                                                ]
+                                            }
+                                        ],
+                                        "liveness": {
+                                            "in": [
+                                                "v0",
+                                                "v15",
+                                                "v14"
+                                            ],
+                                            "out": [
+                                                "v22"
+                                            ]
+                                        },
+                                        "type": "BuiltinCall"
+                                    },
+                                    {
+                                        "exit": {
+                                            "type": "Terminated"
+                                        },
+                                        "id": "Block17",
+                                        "instructions": [
+                                            {
+                                                "in": [
+                                                    "0x4e487b71",
+                                                    "0xe0"
+                                                ],
+                                                "op": "shl",
+                                                "out": [
+                                                    "v19"
+                                                ]
+                                            },
+                                            {
+                                                "in": [
+                                                    "v19",
                                                     "0x00"
                                                 ],
                                                 "op": "mstore",
@@ -1050,14 +1450,14 @@
                                     },
                                     {
                                         "exit": {
-                                            "cond": "v32",
+                                            "cond": "v34",
                                             "targets": [
-                                                "Block18",
-                                                "Block17"
+                                                "Block24",
+                                                "Block23"
                                             ],
                                             "type": "ConditionalJump"
                                         },
-                                        "id": "Block15",
+                                        "id": "Block21",
                                         "instructions": [
                                             {
                                                 "in": [
@@ -1065,7 +1465,7 @@
                                                 ],
                                                 "op": "mload",
                                                 "out": [
-                                                    "v25"
+                                                    "v27"
                                                 ]
                                             },
                                             {
@@ -1075,13 +1475,13 @@
                                                 ],
                                                 "op": "shl",
                                                 "out": [
-                                                    "v26"
+                                                    "v28"
                                                 ]
                                             },
                                             {
                                                 "in": [
-                                                    "v26",
-                                                    "v25"
+                                                    "v28",
+                                                    "v27"
                                                 ],
                                                 "op": "mstore",
                                                 "out": []
@@ -1093,67 +1493,67 @@
                                                 ],
                                                 "op": "shl",
                                                 "out": [
-                                                    "v27"
+                                                    "v29"
                                                 ]
                                             },
                                             {
                                                 "in": [
                                                     "0x01",
-                                                    "v27"
+                                                    "v29"
                                                 ],
                                                 "op": "sub",
                                                 "out": [
-                                                    "v28"
+                                                    "v30"
                                                 ]
                                             },
                                             {
                                                 "in": [
-                                                    "v28",
-                                                    "v20"
+                                                    "v30",
+                                                    "v22"
                                                 ],
                                                 "op": "and",
                                                 "out": [
-                                                    "v29"
+                                                    "v31"
                                                 ]
                                             },
                                             {
                                                 "in": [],
                                                 "op": "gas",
                                                 "out": [
-                                                    "v30"
+                                                    "v32"
                                                 ]
                                             },
                                             {
                                                 "in": [
                                                     "0x20",
-                                                    "v25",
+                                                    "v27",
                                                     "0x04",
-                                                    "v25",
-                                                    "v29",
-                                                    "v30"
+                                                    "v27",
+                                                    "v31",
+                                                    "v32"
                                                 ],
                                                 "op": "staticcall",
                                                 "out": [
-                                                    "v31"
+                                                    "v33"
                                                 ]
                                             },
                                             {
                                                 "in": [
-                                                    "v31"
+                                                    "v33"
                                                 ],
                                                 "op": "iszero",
                                                 "out": [
-                                                    "v32"
+                                                    "v34"
                                                 ]
                                             }
                                         ],
                                         "liveness": {
                                             "in": [
-                                                "v20"
+                                                "v22"
                                             ],
                                             "out": [
-                                                "v25",
-                                                "v31"
+                                                "v27",
+                                                "v33"
                                             ]
                                         },
                                         "type": "BuiltinCall"
@@ -1162,7 +1562,7 @@
                                         "exit": {
                                             "type": "Terminated"
                                         },
-                                        "id": "Block14",
+                                        "id": "Block20",
                                         "instructions": [
                                             {
                                                 "in": [
@@ -1170,21 +1570,21 @@
                                                 ],
                                                 "op": "mload",
                                                 "out": [
-                                                    "v22"
+                                                    "v24"
                                                 ]
                                             },
                                             {
                                                 "in": [],
                                                 "op": "returndatasize",
                                                 "out": [
-                                                    "v23"
+                                                    "v25"
                                                 ]
                                             },
                                             {
                                                 "in": [
-                                                    "v23",
+                                                    "v25",
                                                     "0x00",
-                                                    "v22"
+                                                    "v24"
                                                 ],
                                                 "op": "returndatacopy",
                                                 "out": []
@@ -1193,13 +1593,13 @@
                                                 "in": [],
                                                 "op": "returndatasize",
                                                 "out": [
-                                                    "v24"
+                                                    "v26"
                                                 ]
                                             },
                                             {
                                                 "in": [
-                                                    "v24",
-                                                    "v22"
+                                                    "v26",
+                                                    "v24"
                                                 ],
                                                 "op": "revert",
                                                 "out": []
@@ -1213,33 +1613,22 @@
                                     },
                                     {
                                         "exit": {
-                                            "cond": "v31",
+                                            "cond": "v33",
                                             "targets": [
-                                                "Block21",
-                                                "Block20"
+                                                "Block27",
+                                                "Block26"
                                             ],
                                             "type": "ConditionalJump"
                                         },
-                                        "id": "Block18",
-                                        "instructions": [
-                                            {
-                                                "in": [
-                                                    "0x00"
-                                                ],
-                                                "op": "LiteralAssignment",
-                                                "out": [
-                                                    "v36"
-                                                ]
-                                            }
-                                        ],
+                                        "id": "Block24",
+                                        "instructions": [],
                                         "liveness": {
                                             "in": [
-                                                "v25",
-                                                "v31"
+                                                "v27",
+                                                "v33"
                                             ],
                                             "out": [
-                                                "v36",
-                                                "v25"
+                                                "v27"
                                             ]
                                         }
                                     },
@@ -1247,7 +1636,7 @@
                                         "exit": {
                                             "type": "Terminated"
                                         },
-                                        "id": "Block17",
+                                        "id": "Block23",
                                         "instructions": [
                                             {
                                                 "in": [
@@ -1255,21 +1644,21 @@
                                                 ],
                                                 "op": "mload",
                                                 "out": [
-                                                    "v33"
+                                                    "v35"
                                                 ]
                                             },
                                             {
                                                 "in": [],
                                                 "op": "returndatasize",
                                                 "out": [
-                                                    "v34"
+                                                    "v36"
                                                 ]
                                             },
                                             {
                                                 "in": [
-                                                    "v34",
+                                                    "v36",
                                                     "0x00",
-                                                    "v33"
+                                                    "v35"
                                                 ],
                                                 "op": "returndatacopy",
                                                 "out": []
@@ -1278,13 +1667,13 @@
                                                 "in": [],
                                                 "op": "returndatasize",
                                                 "out": [
-                                                    "v35"
+                                                    "v37"
                                                 ]
                                             },
                                             {
                                                 "in": [
-                                                    "v35",
-                                                    "v33"
+                                                    "v37",
+                                                    "v35"
                                                 ],
                                                 "op": "revert",
                                                 "out": []
@@ -1298,22 +1687,22 @@
                                     },
                                     {
                                         "entries": [
-                                            "Block18",
-                                            "Block28"
+                                            "Block24",
+                                            "Block34"
                                         ],
                                         "exit": {
                                             "type": "Terminated"
                                         },
-                                        "id": "Block21",
+                                        "id": "Block27",
                                         "instructions": [
                                             {
                                                 "in": [
-                                                    "v36",
+                                                    "0x00",
                                                     "v52"
                                                 ],
                                                 "op": "PhiFunction",
                                                 "out": [
-                                                    "phi26"
+                                                    "phi30"
                                                 ]
                                             },
                                             {
@@ -1327,7 +1716,7 @@
                                             },
                                             {
                                                 "in": [
-                                                    "phi26",
+                                                    "phi30",
                                                     "v53"
                                                 ],
                                                 "op": "mstore",
@@ -1344,7 +1733,7 @@
                                         ],
                                         "liveness": {
                                             "in": [
-                                                "phi26"
+                                                "phi30"
                                             ],
                                             "out": []
                                         },
@@ -1354,22 +1743,13 @@
                                         "exit": {
                                             "cond": "v39",
                                             "targets": [
-                                                "Block23",
-                                                "Block22"
+                                                "Block29",
+                                                "Block28"
                                             ],
                                             "type": "ConditionalJump"
                                         },
-                                        "id": "Block20",
+                                        "id": "Block26",
                                         "instructions": [
-                                            {
-                                                "in": [
-                                                    "0x20"
-                                                ],
-                                                "op": "LiteralAssignment",
-                                                "out": [
-                                                    "v37"
-                                                ]
-                                            },
                                             {
                                                 "in": [],
                                                 "op": "returndatasize",
@@ -1390,38 +1770,37 @@
                                         ],
                                         "liveness": {
                                             "in": [
-                                                "v25"
+                                                "v27"
                                             ],
                                             "out": [
-                                                "v37",
-                                                "v25"
+                                                "v27"
                                             ]
                                         },
                                         "type": "BuiltinCall"
                                     },
                                     {
                                         "entries": [
-                                            "Block20",
-                                            "Block22"
+                                            "Block26",
+                                            "Block28"
                                         ],
                                         "exit": {
                                             "cond": "v47",
                                             "targets": [
-                                                "Block25",
-                                                "Block24"
+                                                "Block31",
+                                                "Block30"
                                             ],
                                             "type": "ConditionalJump"
                                         },
-                                        "id": "Block23",
+                                        "id": "Block29",
                                         "instructions": [
                                             {
                                                 "in": [
-                                                    "v37",
+                                                    "0x20",
                                                     "v40"
                                                 ],
                                                 "op": "PhiFunction",
                                                 "out": [
-                                                    "phi14"
+                                                    "phi18"
                                                 ]
                                             },
                                             {
@@ -1436,7 +1815,7 @@
                                             {
                                                 "in": [
                                                     "0x1f",
-                                                    "phi14"
+                                                    "phi18"
                                                 ],
                                                 "op": "add",
                                                 "out": [
@@ -1456,7 +1835,7 @@
                                             {
                                                 "in": [
                                                     "v43",
-                                                    "v25"
+                                                    "v27"
                                                 ],
                                                 "op": "add",
                                                 "out": [
@@ -1465,7 +1844,7 @@
                                             },
                                             {
                                                 "in": [
-                                                    "v25",
+                                                    "v27",
                                                     "v44"
                                                 ],
                                                 "op": "lt",
@@ -1496,12 +1875,12 @@
                                         ],
                                         "liveness": {
                                             "in": [
-                                                "v25",
-                                                "phi14"
+                                                "v27",
+                                                "phi18"
                                             ],
                                             "out": [
-                                                "v25",
-                                                "phi14",
+                                                "v27",
+                                                "phi18",
                                                 "v44"
                                             ]
                                         },
@@ -1510,11 +1889,11 @@
                                     {
                                         "exit": {
                                             "targets": [
-                                                "Block23"
+                                                "Block29"
                                             ],
                                             "type": "Jump"
                                         },
-                                        "id": "Block22",
+                                        "id": "Block28",
                                         "instructions": [
                                             {
                                                 "in": [],
@@ -1526,11 +1905,11 @@
                                         ],
                                         "liveness": {
                                             "in": [
-                                                "v25"
+                                                "v27"
                                             ],
                                             "out": [
                                                 "v40",
-                                                "v25"
+                                                "v27"
                                             ]
                                         },
                                         "type": "BuiltinCall"
@@ -1539,12 +1918,12 @@
                                         "exit": {
                                             "cond": "v51",
                                             "targets": [
-                                                "Block28",
-                                                "Block27"
+                                                "Block34",
+                                                "Block33"
                                             ],
                                             "type": "ConditionalJump"
                                         },
-                                        "id": "Block25",
+                                        "id": "Block31",
                                         "instructions": [
                                             {
                                                 "in": [
@@ -1556,8 +1935,8 @@
                                             },
                                             {
                                                 "in": [
-                                                    "phi14",
-                                                    "v25"
+                                                    "phi18",
+                                                    "v27"
                                                 ],
                                                 "op": "add",
                                                 "out": [
@@ -1566,7 +1945,7 @@
                                             },
                                             {
                                                 "in": [
-                                                    "v25",
+                                                    "v27",
                                                     "v49"
                                                 ],
                                                 "op": "sub",
@@ -1587,12 +1966,12 @@
                                         ],
                                         "liveness": {
                                             "in": [
-                                                "v25",
-                                                "phi14",
+                                                "v27",
+                                                "phi18",
                                                 "v44"
                                             ],
                                             "out": [
-                                                "v25"
+                                                "v27"
                                             ]
                                         },
                                         "type": "BuiltinCall"
@@ -1601,7 +1980,7 @@
                                         "exit": {
                                             "type": "Terminated"
                                         },
-                                        "id": "Block24",
+                                        "id": "Block30",
                                         "instructions": [
                                             {
                                                 "in": [
@@ -1647,15 +2026,15 @@
                                     {
                                         "exit": {
                                             "targets": [
-                                                "Block21"
+                                                "Block27"
                                             ],
                                             "type": "Jump"
                                         },
-                                        "id": "Block28",
+                                        "id": "Block34",
                                         "instructions": [
                                             {
                                                 "in": [
-                                                    "v25"
+                                                    "v27"
                                                 ],
                                                 "op": "mload",
                                                 "out": [
@@ -1665,7 +2044,7 @@
                                         ],
                                         "liveness": {
                                             "in": [
-                                                "v25"
+                                                "v27"
                                             ],
                                             "out": [
                                                 "v52"
@@ -1677,7 +2056,7 @@
                                         "exit": {
                                             "type": "Terminated"
                                         },
-                                        "id": "Block27",
+                                        "id": "Block33",
                                         "instructions": [
                                             {
                                                 "in": [
@@ -1746,9 +2125,109 @@
                                             },
                                             {
                                                 "exit": {
-                                                    "type": "Terminated"
+                                                    "cond": "v2",
+                                                    "targets": [
+                                                        "Block5",
+                                                        "Block4"
+                                                    ],
+                                                    "type": "ConditionalJump"
                                                 },
                                                 "id": "Block2",
+                                                "instructions": [
+                                                    {
+                                                        "in": [],
+                                                        "op": "calltokenid",
+                                                        "out": [
+                                                            "v2"
+                                                        ]
+                                                    }
+                                                ],
+                                                "liveness": {
+                                                    "in": [
+                                                        "v0"
+                                                    ],
+                                                    "out": [
+                                                        "v0"
+                                                    ]
+                                                },
+                                                "type": "BuiltinCall"
+                                            },
+                                            {
+                                                "exit": {
+                                                    "type": "Terminated"
+                                                },
+                                                "id": "Block1",
+                                                "instructions": [
+                                                    {
+                                                        "in": [
+                                                            "0x00",
+                                                            "0x00"
+                                                        ],
+                                                        "op": "revert",
+                                                        "out": []
+                                                    }
+                                                ],
+                                                "liveness": {
+                                                    "in": [],
+                                                    "out": []
+                                                },
+                                                "type": "BuiltinCall"
+                                            },
+                                            {
+                                                "exit": {
+                                                    "cond": "v3",
+                                                    "targets": [
+                                                        "Block8",
+                                                        "Block7"
+                                                    ],
+                                                    "type": "ConditionalJump"
+                                                },
+                                                "id": "Block5",
+                                                "instructions": [
+                                                    {
+                                                        "in": [],
+                                                        "op": "calltokenvalue",
+                                                        "out": [
+                                                            "v3"
+                                                        ]
+                                                    }
+                                                ],
+                                                "liveness": {
+                                                    "in": [
+                                                        "v0"
+                                                    ],
+                                                    "out": [
+                                                        "v0"
+                                                    ]
+                                                },
+                                                "type": "BuiltinCall"
+                                            },
+                                            {
+                                                "exit": {
+                                                    "type": "Terminated"
+                                                },
+                                                "id": "Block4",
+                                                "instructions": [
+                                                    {
+                                                        "in": [
+                                                            "0x00",
+                                                            "0x00"
+                                                        ],
+                                                        "op": "revert",
+                                                        "out": []
+                                                    }
+                                                ],
+                                                "liveness": {
+                                                    "in": [],
+                                                    "out": []
+                                                },
+                                                "type": "BuiltinCall"
+                                            },
+                                            {
+                                                "exit": {
+                                                    "type": "Terminated"
+                                                },
+                                                "id": "Block8",
                                                 "instructions": [
                                                     {
                                                         "in": [],
@@ -1757,7 +2236,7 @@
                                                         ],
                                                         "op": "datasize",
                                                         "out": [
-                                                            "v2"
+                                                            "v4"
                                                         ]
                                                     },
                                                     {
@@ -1767,13 +2246,13 @@
                                                         ],
                                                         "op": "dataoffset",
                                                         "out": [
-                                                            "v3"
+                                                            "v5"
                                                         ]
                                                     },
                                                     {
                                                         "in": [
-                                                            "v2",
-                                                            "v3",
+                                                            "v4",
+                                                            "v5",
                                                             "v0"
                                                         ],
                                                         "op": "codecopy",
@@ -1781,7 +2260,7 @@
                                                     },
                                                     {
                                                         "in": [
-                                                            "v2",
+                                                            "v4",
                                                             "v0"
                                                         ],
                                                         "op": "return",
@@ -1800,7 +2279,7 @@
                                                 "exit": {
                                                     "type": "Terminated"
                                                 },
-                                                "id": "Block1",
+                                                "id": "Block7",
                                                 "instructions": [
                                                     {
                                                         "in": [
@@ -2003,7 +2482,7 @@
                                                     },
                                                     {
                                                         "exit": {
-                                                            "cond": "v11",
+                                                            "cond": "v8",
                                                             "targets": [
                                                                 "Block9",
                                                                 "Block8"
@@ -2013,39 +2492,10 @@
                                                         "id": "Block6",
                                                         "instructions": [
                                                             {
-                                                                "in": [
-                                                                    "0x03"
-                                                                ],
-                                                                "op": "not",
+                                                                "in": [],
+                                                                "op": "calltokenid",
                                                                 "out": [
                                                                     "v8"
-                                                                ]
-                                                            },
-                                                            {
-                                                                "in": [],
-                                                                "op": "calldatasize",
-                                                                "out": [
-                                                                    "v9"
-                                                                ]
-                                                            },
-                                                            {
-                                                                "in": [
-                                                                    "v8",
-                                                                    "v9"
-                                                                ],
-                                                                "op": "add",
-                                                                "out": [
-                                                                    "v10"
-                                                                ]
-                                                            },
-                                                            {
-                                                                "in": [
-                                                                    "0x00",
-                                                                    "v10"
-                                                                ],
-                                                                "op": "slt",
-                                                                "out": [
-                                                                    "v11"
                                                                 ]
                                                             }
                                                         ],
@@ -2082,9 +2532,138 @@
                                                     },
                                                     {
                                                         "exit": {
-                                                            "type": "Terminated"
+                                                            "cond": "v9",
+                                                            "targets": [
+                                                                "Block12",
+                                                                "Block11"
+                                                            ],
+                                                            "type": "ConditionalJump"
                                                         },
                                                         "id": "Block9",
+                                                        "instructions": [
+                                                            {
+                                                                "in": [],
+                                                                "op": "calltokenvalue",
+                                                                "out": [
+                                                                    "v9"
+                                                                ]
+                                                            }
+                                                        ],
+                                                        "liveness": {
+                                                            "in": [
+                                                                "v0"
+                                                            ],
+                                                            "out": [
+                                                                "v0"
+                                                            ]
+                                                        },
+                                                        "type": "BuiltinCall"
+                                                    },
+                                                    {
+                                                        "exit": {
+                                                            "type": "Terminated"
+                                                        },
+                                                        "id": "Block8",
+                                                        "instructions": [
+                                                            {
+                                                                "in": [
+                                                                    "0x00",
+                                                                    "0x00"
+                                                                ],
+                                                                "op": "revert",
+                                                                "out": []
+                                                            }
+                                                        ],
+                                                        "liveness": {
+                                                            "in": [],
+                                                            "out": []
+                                                        },
+                                                        "type": "BuiltinCall"
+                                                    },
+                                                    {
+                                                        "exit": {
+                                                            "cond": "v13",
+                                                            "targets": [
+                                                                "Block15",
+                                                                "Block14"
+                                                            ],
+                                                            "type": "ConditionalJump"
+                                                        },
+                                                        "id": "Block12",
+                                                        "instructions": [
+                                                            {
+                                                                "in": [
+                                                                    "0x03"
+                                                                ],
+                                                                "op": "not",
+                                                                "out": [
+                                                                    "v10"
+                                                                ]
+                                                            },
+                                                            {
+                                                                "in": [],
+                                                                "op": "calldatasize",
+                                                                "out": [
+                                                                    "v11"
+                                                                ]
+                                                            },
+                                                            {
+                                                                "in": [
+                                                                    "v10",
+                                                                    "v11"
+                                                                ],
+                                                                "op": "add",
+                                                                "out": [
+                                                                    "v12"
+                                                                ]
+                                                            },
+                                                            {
+                                                                "in": [
+                                                                    "0x00",
+                                                                    "v12"
+                                                                ],
+                                                                "op": "slt",
+                                                                "out": [
+                                                                    "v13"
+                                                                ]
+                                                            }
+                                                        ],
+                                                        "liveness": {
+                                                            "in": [
+                                                                "v0"
+                                                            ],
+                                                            "out": [
+                                                                "v0"
+                                                            ]
+                                                        },
+                                                        "type": "BuiltinCall"
+                                                    },
+                                                    {
+                                                        "exit": {
+                                                            "type": "Terminated"
+                                                        },
+                                                        "id": "Block11",
+                                                        "instructions": [
+                                                            {
+                                                                "in": [
+                                                                    "0x00",
+                                                                    "0x00"
+                                                                ],
+                                                                "op": "revert",
+                                                                "out": []
+                                                            }
+                                                        ],
+                                                        "liveness": {
+                                                            "in": [],
+                                                            "out": []
+                                                        },
+                                                        "type": "BuiltinCall"
+                                                    },
+                                                    {
+                                                        "exit": {
+                                                            "type": "Terminated"
+                                                        },
+                                                        "id": "Block15",
                                                         "instructions": [
                                                             {
                                                                 "in": [
@@ -2115,7 +2694,7 @@
                                                         "exit": {
                                                             "type": "Terminated"
                                                         },
-                                                        "id": "Block8",
+                                                        "id": "Block14",
                                                         "instructions": [
                                                             {
                                                                 "in": [

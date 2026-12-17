@@ -21,7 +21,10 @@
 
 #include <libyul/backends/evm/ssa/SSACFGBuilder.h>
 
-#include <libyul/backends/evm/ssa/ControlFlow.h>
+#include <libyul/backends/evm/ssa/transform/TrivialPhiEliminator.h>
+#include <libyul/backends/evm/ssa/transform/UnreachableBlockCleaner.h>
+
+#include <libyul/backends/evm/ssa/ControlFlowGraphs.h>
 
 #include <libyul/AST.h>
 #include <libyul/ControlFlowSideEffectsCollector.h>
@@ -32,7 +35,7 @@
 #include <libsolutil/StringUtils.h>
 #include <libsolutil/Visitor.h>
 
-#include <range/v3/algorithm/replace.hpp>
+#include <range/v3/algorithm/find_if.hpp>
 #include <range/v3/range/conversion.hpp>
 #include <range/v3/view/drop_last.hpp>
 #include <range/v3/view/enumerate.hpp>
@@ -46,205 +49,98 @@ using namespace solidity::yul;
 using namespace solidity::yul::ssa;
 
 SSACFGBuilder::SSACFGBuilder(
-	ControlFlow& _controlFlow,
+	ControlFlowGraphs& _controlFlow,
 	SSACFG& _graph,
 	AsmAnalysisInfo const& _analysisInfo,
 	ControlFlowSideEffectsCollector const& _sideEffects,
-	Dialect const& _dialect,
-	bool _keepLiteralAssignments
+	EVMDialect const& _dialect,
+	bool _generateDebugInfo
 ):
 	m_controlFlow(_controlFlow),
 	m_graph(_graph),
 	m_info(_analysisInfo),
 	m_sideEffects(_sideEffects),
 	m_dialect(_dialect),
-	m_keepLiteralAssignments(_keepLiteralAssignments)
+	m_generateDebugInfo(_generateDebugInfo)
 {
 }
 
-std::unique_ptr<ControlFlow> SSACFGBuilder::build(
+std::unique_ptr<ControlFlowGraphs> SSACFGBuilder::build(
 	AsmAnalysisInfo const& _analysisInfo,
-	Dialect const& _dialect,
+	EVMDialect const& _dialect,
 	Block const& _block,
-	bool _keepLiteralAssignments
+	bool _generateDebugInfo
 )
 {
 	ControlFlowSideEffectsCollector sideEffects(_dialect, _block);
 
-	auto controlFlow = std::make_unique<ControlFlow>();
-	controlFlow->functionGraphs.emplace_back(std::make_unique<SSACFG>());
-	controlFlow->functionGraphMapping.emplace_back(nullptr, controlFlow->functionGraphs.back().get());
-	SSACFG& mainGraph = *controlFlow->functionGraphs.back();
-	SSACFGBuilder builder(*controlFlow, mainGraph, _analysisInfo, sideEffects, _dialect, _keepLiteralAssignments);
+	auto controlFlowGraphs = std::make_unique<ControlFlowGraphs>();
+	controlFlowGraphs->functionGraphs.emplace_back(std::make_unique<SSACFG>(
+		_dialect,
+		_generateDebugInfo ? std::make_unique<SSACFGDebugInfo>() : nullptr
+	));
+	SSACFG& mainGraph = *controlFlowGraphs->functionGraphs.back();
+	SSACFGBuilder builder(*controlFlowGraphs, mainGraph, _analysisInfo, sideEffects, _dialect, _generateDebugInfo);
 	builder.m_currentBlock = mainGraph.makeBlock(debugDataOf(_block));
 	builder.sealBlock(builder.m_currentBlock);
 	builder(_block);
 	if (!builder.blockInfo(builder.m_currentBlock).sealed)
 		builder.sealBlock(builder.m_currentBlock);
 	mainGraph.block(builder.m_currentBlock).exit = SSACFG::BasicBlock::MainExit{};
-	builder.cleanUnreachable();
-	return controlFlow;
+	transform::cleanUnreachableBlocks(mainGraph);
+	transform::eliminateTrivialPhis(mainGraph);
+	return controlFlowGraphs;
 }
 
-SSACFG::ValueId SSACFGBuilder::tryRemoveTrivialPhi(SSACFG::ValueId _phi)
-{
-	// TODO: double-check if this is sane
-	auto const& phiInfo = m_graph.phiInfo(_phi);
-	yulAssert(blockInfo(phiInfo.block).sealed);
-
-	SSACFG::ValueId same;
-	for (SSACFG::ValueId arg: phiInfo.arguments)
-	{
-		if (arg == same || arg == _phi)
-			continue;  // unique value or self-reference
-		if (same.hasValue())
-			return _phi;  // phi merges at least two distinct values -> not trivial
-		same = arg;
-	}
-	if (!same.hasValue())
-	{
-		// This will happen for unreachable paths.
-		// TODO: check how best to deal with this
-		same = m_graph.unreachableValue();
-	}
-
-	m_graph.block(phiInfo.block).phis.erase(_phi);
-
-	std::vector<SSACFG::ValueId> phiUses;
-	for (SSACFG::BlockId::ValueType blockIdValue = 0; blockIdValue < m_graph.numBlocks(); ++blockIdValue)
-	{
-		auto& block = m_graph.block(SSACFG::BlockId{blockIdValue});
-		for (auto blockPhi: block.phis)
-		{
-			yulAssert(blockPhi.hasValue());
-			yulAssert(blockPhi != _phi, "Phis should be defined in exactly one block, _phi was erased.");
-			auto& blockPhiInfo = m_graph.phiInfo(blockPhi);
-			bool usedInPhi = false;
-			for (auto& arg: blockPhiInfo.arguments)
-				if (arg == _phi)
-				{
-					arg = same;
-					usedInPhi = true;
-				}
-			if (usedInPhi)
-				phiUses.push_back(blockPhi);
-		}
-		for (auto& op: block.operations)
-			ranges::replace(op.inputs, _phi, same);
-		std::visit(util::GenericVisitor{
-			[_phi, same](SSACFG::BasicBlock::FunctionReturn& _functionReturn) {
-				ranges::replace(_functionReturn.returnValues,_phi, same);
-			},
-			[_phi, same](SSACFG::BasicBlock::ConditionalJump& _condJump) {
-				if (_condJump.condition == _phi)
-					_condJump.condition = same;
-			},
-			[_phi, same](SSACFG::BasicBlock::JumpTable& _jumpTable) {
-				if (_jumpTable.value == _phi)
-					_jumpTable.value = same;
-			},
-			[](SSACFG::BasicBlock::Jump&) {},
-			[](SSACFG::BasicBlock::MainExit&) {},
-			[](SSACFG::BasicBlock::Terminated&) {}
-		}, block.exit);
-	}
-	for (auto& currentVariableDefs: m_currentDef | ranges::views::values)
-		ranges::replace(currentVariableDefs, _phi, same);
-
-	for (auto phiUse: phiUses)
-		tryRemoveTrivialPhi(phiUse);
-
-	return same;
-}
-
-/// Removes edges to blocks that are not reachable.
-void SSACFGBuilder::cleanUnreachable()
-{
-	// Determine which blocks are reachable from the entry.
-	util::BreadthFirstSearch<SSACFG::BlockId> reachabilityCheck{{m_graph.entry}};
-	reachabilityCheck.run([&](SSACFG::BlockId _blockId, auto&& _addChild) {
-		auto const& block = m_graph.block(_blockId);
-		visit(util::GenericVisitor{
-				[&](SSACFG::BasicBlock::Jump const& _jump) {
-					_addChild(_jump.target);
-				},
-				[&](SSACFG::BasicBlock::ConditionalJump const& _jump) {
-					_addChild(_jump.zero);
-					_addChild(_jump.nonZero);
-				},
-				[](SSACFG::BasicBlock::JumpTable const&) { yulAssert(false); },
-				[](SSACFG::BasicBlock::FunctionReturn const&) {},
-				[](SSACFG::BasicBlock::Terminated const&) {},
-				[](SSACFG::BasicBlock::MainExit const&) {}
-			}, block.exit);
-	});
-
-	// Remove all entries from unreachable nodes from the graph.
-	for (SSACFG::BlockId blockId: reachabilityCheck.visited)
-	{
-		auto& block = m_graph.block(blockId);
-
-		std::vector<SSACFG::ValueId> maybeTrivialPhi;
-		std::erase_if(block.entries, [&](auto const& entry) { return !reachabilityCheck.visited.contains(entry); });
-		for (auto phi: block.phis)
-		{
-			yulAssert(phi.hasValue());
-			auto& phiInfo = m_graph.phiInfo(phi);
-			auto const erasedCount = std::erase_if(phiInfo.arguments, [&](SSACFG::ValueId const _arg) {
-				return _arg.isUnreachable();
-			});
-			if (erasedCount > 0)
-				maybeTrivialPhi.push_back(phi);
-		}
-
-		// After removing a phi argument, we might end up with a trivial phi that can be removed.
-		for (auto phi: maybeTrivialPhi)
-			tryRemoveTrivialPhi(phi);
-	}
-}
 
 void SSACFGBuilder::buildFunctionGraph(
 	Scope::Function const* _function,
 	FunctionDefinition const* _functionDefinition
 )
 {
-	m_controlFlow.functionGraphs.emplace_back(std::make_unique<SSACFG>());
-	auto& cfg = *m_controlFlow.functionGraphs.back();
-	m_controlFlow.functionGraphMapping.emplace_back(_function, &cfg);
+	// The graph slot and the FunctionGraphID have already been allocated in
+	// `registerFunctionDefinition`; this call builds the body into that slot.
+	auto const graphIt = m_functionScopeToID.find(_function);
+	yulAssert(graphIt != m_functionScopeToID.end(), "Function graph must be registered before building.");
+	auto& cfg = *m_controlFlow.functionGraphs[graphIt->second];
 
 	yulAssert(m_info.scopes.at(&_functionDefinition->body), "");
 	Scope* virtualFunctionScope = m_info.scopes.at(m_info.virtualBlocks.at(_functionDefinition).get()).get();
 	yulAssert(virtualFunctionScope, "");
 
 	cfg.entry = cfg.makeBlock(debugDataOf(_functionDefinition->body));
-	auto arguments = _functionDefinition->parameters | ranges::views::transform([&](auto const& _param) {
+	auto argumentBindings = _functionDefinition->parameters | ranges::views::transform([&](auto const& _param) {
 		auto const& var = std::get<Scope::Variable>(virtualFunctionScope->identifiers.at(_param.name));
 		// Note: cannot use std::make_tuple since it unwraps reference wrappers.
 		return std::tuple{std::cref(var), cfg.newVariable(cfg.entry)};
 	}) | ranges::to<std::vector>;
-	auto returns = _functionDefinition->returnVariables | ranges::views::transform([&](auto const& _param) {
+	auto returnVars = _functionDefinition->returnVariables | ranges::views::transform([&](auto const& _param) {
 		return std::cref(std::get<Scope::Variable>(virtualFunctionScope->identifiers.at(_param.name)));
-	}) | ranges::to<std::vector>;
+	}) | ranges::to<std::vector<std::reference_wrapper<Scope::Variable const>>>();
 
-	cfg.debugData = _functionDefinition->debugData;
-	cfg.function = _function;
+	if (cfg.debugInfo)
+		cfg.debugInfo->graphDebugData = _functionDefinition->debugData;
 	cfg.canContinue = m_sideEffects.functionSideEffects().at(_functionDefinition).canContinue;
-	cfg.arguments = arguments;
-	cfg.returns = returns;
+	cfg.arguments = argumentBindings
+		| ranges::views::transform([](auto const& _binding) { return std::get<1>(_binding); })
+		| ranges::to<std::vector>;
 
-	SSACFGBuilder builder(m_controlFlow, cfg, m_info, m_sideEffects, m_dialect, m_keepLiteralAssignments);
+	SSACFGBuilder builder(m_controlFlow, cfg, m_info, m_sideEffects, m_dialect, m_generateDebugInfo);
 	builder.m_currentBlock = cfg.entry;
 	builder.m_functionDefinitions = m_functionDefinitions;
-	for (auto&& [var, varId]: cfg.arguments)
+	builder.m_functionScopeToID = m_functionScopeToID;
+	builder.m_currentReturnVars = returnVars;
+	for (auto&& [var, varId]: argumentBindings)
 		builder.currentDef(var, cfg.entry) = varId;
-	for (auto const& var: cfg.returns)
+	for (auto const& var: returnVars)
 		builder.currentDef(var.get(), cfg.entry) = builder.zero();
 	builder.sealBlock(cfg.entry);
 	builder(_functionDefinition->body);
 	cfg.exits.insert(builder.m_currentBlock);
 	// Artificial explicit function exit (`leave`) at the end of the body.
 	builder(Leave{debugDataOf(*_functionDefinition)});
-	builder.cleanUnreachable();
+	transform::cleanUnreachableBlocks(cfg);
+	transform::eliminateTrivialPhis(cfg);
 }
 
 void SSACFGBuilder::operator()(ExpressionStatement const& _expressionStatement)
@@ -293,7 +189,7 @@ void SSACFGBuilder::operator()(If const& _if)
 	{
 		auto condition = std::visit(*this, *_if.condition);
 		auto ifBranch = m_graph.makeBlock(debugDataOf(_if.body));
-		auto afterIf = m_graph.makeBlock(debugDataOf(currentBlock()));
+		auto afterIf = m_graph.makeBlock(currentBlockDebugData());
 		conditionalJump(
 			debugDataOf(_if),
 			condition,
@@ -312,119 +208,75 @@ void SSACFGBuilder::operator()(Switch const& _switch)
 {
 	auto expression = std::visit(*this, *_switch.expression);
 
-	auto useJumpTableForSwitch = [](Switch const&) {
-		// TODO: check for EOF support & tight switch values.
-		return false;
-	};
-	if (useJumpTableForSwitch(_switch))
+	if (auto const* constantExpression = std::get_if<Literal>(_switch.expression.get()))
 	{
-		// TODO: also generate a subtraction to shift tight, but non-zero switch cases - or, alternative,
-		// transform to zero-based tight switches on Yul if possible.
-		std::map<u256, SSACFG::BlockId> cases;
-		std::optional<SSACFG::BlockId> defaultCase;
-		std::vector<std::tuple<SSACFG::BlockId, std::reference_wrapper<Block const>>> children;
-		for (auto const& _case: _switch.cases)
+		Case const* matchedCase = nullptr;
+		// select case that matches (or default if available)
+		for (auto const& switchCase: _switch.cases)
 		{
-			auto blockId = m_graph.makeBlock(debugDataOf(_case.body));
-			if (_case.value)
-				cases[_case.value->value.value()] = blockId;
-			else
-				defaultCase = blockId;
-			children.emplace_back(blockId, std::ref(_case.body));
+			if (!switchCase.value)
+				matchedCase = &switchCase;
+			if (switchCase.value && switchCase.value->value.value() == constantExpression->value.value())
+			{
+				matchedCase = &switchCase;
+				break;
+			}
 		}
-		auto afterSwitch = m_graph.makeBlock(debugDataOf(currentBlock()));
-
-		tableJump(debugDataOf(_switch), expression, cases, defaultCase ? *defaultCase : afterSwitch);
-		for (auto [blockId, block]: children)
+		if (matchedCase)
 		{
-			sealBlock(blockId);
-			m_currentBlock = blockId;
-			(*this)(block);
-			jump(debugDataOf(currentBlock()), afterSwitch);
+			// inject directly into the current block
+			(*this)(matchedCase->body);
 		}
-		sealBlock(afterSwitch);
-		m_currentBlock = afterSwitch;
+		return;
 	}
-	else
+
+	std::optional<BuiltinHandle> equalityBuiltinHandle = m_dialect.equalityFunctionHandle();
+	yulAssert(equalityBuiltinHandle);
+
+	auto makeValueCompare = [&](Case const& _case) {
+		auto outputValue = m_graph.newVariable(m_currentBlock);
+		auto opId = m_graph.makeOperation(m_currentBlock, SSACFG::Operation{
+			.outputs = {outputValue},
+			.kind = SSACFG::BuiltinCall{*equalityBuiltinHandle, {}},
+			.inputs = {m_graph.newLiteral(debugDataOf(_case), _case.value->value.value()), expression},
+		}, debugDataOf(_case));
+		currentBlock().operations.emplace_back(opId);
+		return outputValue;
+	};
+
+	auto afterSwitch = m_graph.makeBlock(currentBlockDebugData());
+	yulAssert(!_switch.cases.empty(), "");
+	for (auto const& switchCase: _switch.cases | ranges::views::drop_last(1))
 	{
-		if (auto const* constantExpression = std::get_if<Literal>(_switch.expression.get()))
-		{
-			Case const* matchedCase = nullptr;
-			// select case that matches (or default if available)
-			for (auto const& switchCase: _switch.cases)
-			{
-				if (!switchCase.value)
-					matchedCase = &switchCase;
-				if (switchCase.value && switchCase.value->value.value() == constantExpression->value.value())
-				{
-					matchedCase = &switchCase;
-					break;
-				}
-			}
-			if (matchedCase)
-			{
-				// inject directly into the current block
-				(*this)(matchedCase->body);
-			}
-			return;
-		}
+		yulAssert(switchCase.value, "");
+		auto caseBranch = m_graph.makeBlock(debugDataOf(switchCase.body));
+		auto elseBranch = m_graph.makeBlock(debugDataOf(_switch));
 
-		std::optional<BuiltinHandle> equalityBuiltinHandle = m_dialect.equalityFunctionHandle();
-		yulAssert(equalityBuiltinHandle);
-
-		auto makeValueCompare = [&](Case const& _case) {
-			FunctionCall const& ghostCall = m_graph.ghostCalls.emplace_back(FunctionCall{
-				debugDataOf(_case),
-				BuiltinName{{}, *equalityBuiltinHandle},
-				{*_case.value /* skip second argument */ }
-			});
-			auto outputValue = m_graph.newVariable(m_currentBlock);
-			currentBlock().operations.emplace_back(SSACFG::Operation{
-				{outputValue},
-				SSACFG::BuiltinCall{
-					debugDataOf(_case),
-					m_dialect.builtin(*equalityBuiltinHandle),
-					ghostCall
-				},
-				{m_graph.newLiteral(debugDataOf(_case), _case.value->value.value()), expression}
-			});
-			return outputValue;
-		};
-
-		auto afterSwitch = m_graph.makeBlock(debugDataOf(currentBlock()));
-		yulAssert(!_switch.cases.empty(), "");
-		for (auto const& switchCase: _switch.cases | ranges::views::drop_last(1))
-		{
-			yulAssert(switchCase.value, "");
-			auto caseBranch = m_graph.makeBlock(debugDataOf(switchCase.body));
-			auto elseBranch = m_graph.makeBlock(debugDataOf(_switch));
-
-			conditionalJump(debugDataOf(switchCase), makeValueCompare(switchCase), caseBranch, elseBranch);
-			sealBlock(caseBranch);
-			sealBlock(elseBranch);
-			m_currentBlock = caseBranch;
-			(*this)(switchCase.body);
-			jump(debugDataOf(switchCase.body), afterSwitch);
-			m_currentBlock = elseBranch;
-		}
-		Case const& switchCase = _switch.cases.back();
-		if (switchCase.value)
-		{
-			auto caseBranch = m_graph.makeBlock(debugDataOf(switchCase.body));
-			conditionalJump(debugDataOf(switchCase), makeValueCompare(switchCase), caseBranch, afterSwitch);
-			sealBlock(caseBranch);
-			m_currentBlock = caseBranch;
-		}
+		conditionalJump(debugDataOf(switchCase), makeValueCompare(switchCase), caseBranch, elseBranch);
+		sealBlock(caseBranch);
+		sealBlock(elseBranch);
+		m_currentBlock = caseBranch;
 		(*this)(switchCase.body);
 		jump(debugDataOf(switchCase.body), afterSwitch);
-		sealBlock(afterSwitch);
+		m_currentBlock = elseBranch;
 	}
+	Case const& switchCase = _switch.cases.back();
+	if (switchCase.value)
+	{
+		auto caseBranch = m_graph.makeBlock(debugDataOf(switchCase.body));
+		conditionalJump(debugDataOf(switchCase), makeValueCompare(switchCase), caseBranch, afterSwitch);
+		sealBlock(caseBranch);
+		m_currentBlock = caseBranch;
+	}
+	(*this)(switchCase.body);
+	jump(debugDataOf(switchCase.body), afterSwitch);
+	sealBlock(afterSwitch);
 }
 void SSACFGBuilder::operator()(ForLoop const& _loop)
 {
 	ScopedSaveAndRestore scopeRestore(m_scope, m_info.scopes.at(&_loop.pre).get());
 	(*this)(_loop.pre);
-	auto preLoopDebugData = debugDataOf(currentBlock());
+	auto preLoopDebugData = currentBlockDebugData();
 
 	std::optional<bool> constantCondition;
 	if (auto const* literalCondition = std::get_if<Literal>(_loop.condition.get()))
@@ -486,31 +338,32 @@ void SSACFGBuilder::operator()(ForLoop const& _loop)
 void SSACFGBuilder::operator()(Break const& _break)
 {
 	yulAssert(!m_forLoopInfo.empty());
-	auto currentBlockDebugData = debugDataOf(currentBlock());
+	auto savedBlockDebugData = currentBlockDebugData();
 	jump(debugDataOf(_break), m_forLoopInfo.top().breakBlock);
-	m_currentBlock = m_graph.makeBlock(currentBlockDebugData);
+	m_currentBlock = m_graph.makeBlock(savedBlockDebugData);
 	sealBlock(m_currentBlock);
 }
 
 void SSACFGBuilder::operator()(Continue const& _continue)
 {
 	yulAssert(!m_forLoopInfo.empty());
-	auto currentBlockDebugData = debugDataOf(currentBlock());
+	auto const savedBlockDebugData = currentBlockDebugData();
 	jump(debugDataOf(_continue), m_forLoopInfo.top().continueBlock);
-	m_currentBlock = m_graph.makeBlock(currentBlockDebugData);
+	m_currentBlock = m_graph.makeBlock(savedBlockDebugData);
 	sealBlock(m_currentBlock);
 }
 
 void SSACFGBuilder::operator()(Leave const& _leaveStatement)
 {
-	auto currentBlockDebugData = debugDataOf(currentBlock());
+	auto const savedBlockDebugData = currentBlockDebugData();
+	if (m_graph.debugInfo)
+		m_graph.debugInfo->setExitDebugData(m_currentBlock, debugDataOf(_leaveStatement));
 	currentBlock().exit = SSACFG::BasicBlock::FunctionReturn{
-		debugDataOf(_leaveStatement),
-		m_graph.returns | ranges::views::transform([&](auto _var) {
+		m_currentReturnVars | ranges::views::transform([&](auto _var) {
 			return readVariable(_var, m_currentBlock);
 		}) | ranges::to<std::vector>
 	};
-	m_currentBlock = m_graph.makeBlock(currentBlockDebugData);
+	m_currentBlock = m_graph.makeBlock(savedBlockDebugData);
 	sealBlock(m_currentBlock);
 }
 
@@ -519,8 +372,19 @@ void SSACFGBuilder::registerFunctionDefinition(FunctionDefinition const& _functi
 	yulAssert(m_scope, "");
 	yulAssert(m_scope->identifiers.count(_functionDefinition.name), "");
 	auto& function = std::get<Scope::Function>(m_scope->identifiers.at(_functionDefinition.name));
-	m_graph.functions.emplace_back(function);
 	m_functionDefinitions.emplace_back(&function, &_functionDefinition);
+
+	// Allocate the graph slot up front so sibling functions (and mutually-recursive pairs) can
+	// reference this function by its FunctionGraphID when their bodies are built later.
+	m_controlFlow.functionGraphs.emplace_back(std::make_unique<SSACFG>(
+		m_dialect,
+		m_generateDebugInfo ? std::make_unique<SSACFGDebugInfo>() : nullptr
+	));
+	auto const graphID = static_cast<FunctionGraphID>(m_controlFlow.functionGraphs.size() - 1);
+	auto& cfg = *m_controlFlow.functionGraphs.back();
+	cfg.name = function.name.str();
+	cfg.numReturns = _functionDefinition.returnVariables.size();
+	m_functionScopeToID[&function] = graphID;
 }
 
 void SSACFGBuilder::operator()(Block const& _block)
@@ -552,7 +416,7 @@ SSACFG::ValueId SSACFGBuilder::operator()(Identifier const& _identifier)
 
 SSACFG::ValueId SSACFGBuilder::operator()(Literal const& _literal)
 {
-	return m_graph.newLiteral(debugDataOf(currentBlock()), _literal.value.value());
+	return m_graph.newLiteral(currentBlockDebugData(), _literal.value.value());
 }
 
 void SSACFGBuilder::assign(std::vector<std::reference_wrapper<Scope::Variable const>> _variables, Expression const* _expression)
@@ -568,18 +432,7 @@ void SSACFGBuilder::assign(std::vector<std::reference_wrapper<Scope::Variable co
 
 	for (auto const& [var, value]: ranges::zip_view(_variables, rhs))
 	{
-		if (m_keepLiteralAssignments && value.isLiteral())
-		{
-			SSACFG::Operation assignment{
-				.outputs = {m_graph.newVariable(m_currentBlock)},
-				.kind = SSACFG::LiteralAssignment{},
-				.inputs = {value}
-			};
-			currentBlock().operations.emplace_back(assignment);
-			writeVariable(var, m_currentBlock, assignment.outputs.back());
-		}
-		else
-			writeVariable(var, m_currentBlock, value);
+		writeVariable(var, m_currentBlock, value);
 	}
 
 }
@@ -587,11 +440,19 @@ void SSACFGBuilder::assign(std::vector<std::reference_wrapper<Scope::Variable co
 std::vector<SSACFG::ValueId> SSACFGBuilder::visitFunctionCall(FunctionCall const& _call)
 {
 	bool canContinue = true;
-	SSACFG::Operation operation = std::visit(util::GenericVisitor{
+	SSACFG::Operation operation = std::visit(solidity::util::GenericVisitor{
 		[&](BuiltinName const& _builtinName)
 		{
 			auto const& builtin = m_dialect.builtin(_builtinName.handle);
-			SSACFG::Operation result{{}, SSACFG::BuiltinCall{_call.debugData, builtin, _call}, {}};
+			yulAssert(_call.arguments.size() == builtin.numParameters);
+			std::vector<Literal> literalArguments;
+			for (auto&& [kind, arg]: ranges::views::zip(builtin.literalArguments, _call.arguments))
+				if (kind.has_value())
+				{
+					yulAssert(std::holds_alternative<Literal>(arg));
+					literalArguments.emplace_back(std::get<Literal>(arg));
+				}
+			SSACFG::Operation result{.kind = SSACFG::BuiltinCall{_builtinName.handle, std::move(literalArguments)}};
 			for (auto&& [idx, arg]: _call.arguments | ranges::views::enumerate | ranges::views::reverse)
 				if (!builtin.literalArgument(idx).has_value())
 					result.inputs.emplace_back(std::visit(*this, arg));
@@ -607,7 +468,9 @@ std::vector<SSACFG::ValueId> SSACFGBuilder::visitFunctionCall(FunctionCall const
 			auto const* definition = findFunctionDefinition(&function);
 			yulAssert(definition);
 			canContinue = m_sideEffects.functionSideEffects().at(definition).canContinue;
-			SSACFG::Operation result{{}, SSACFG::Call{debugDataOf(_call), function, _call, canContinue}, {}};
+			auto const calleeIt = m_functionScopeToID.find(&function);
+			yulAssert(calleeIt != m_functionScopeToID.end(), "Called function has no registered graph id.");
+			SSACFG::Operation result{.kind = SSACFG::Call{calleeIt->second, canContinue}};
 			for (auto const& arg: _call.arguments | ranges::views::reverse)
 				result.inputs.emplace_back(std::visit(*this, arg));
 			for (size_t i = 0; i < function.numReturns; ++i)
@@ -616,11 +479,11 @@ std::vector<SSACFG::ValueId> SSACFGBuilder::visitFunctionCall(FunctionCall const
 		}
 	}, _call.functionName);
 	auto results = operation.outputs;
-	currentBlock().operations.emplace_back(std::move(operation));
+	currentBlock().operations.emplace_back(m_graph.makeOperation(m_currentBlock, std::move(operation), debugDataOf(_call)));
 	if (!canContinue)
 	{
 		currentBlock().exit = SSACFG::BasicBlock::Terminated{};
-		m_currentBlock = m_graph.makeBlock(debugDataOf(currentBlock()));
+		m_currentBlock = m_graph.makeBlock(currentBlockDebugData());
 		sealBlock(m_currentBlock);
 	}
 	return results;
@@ -628,13 +491,14 @@ std::vector<SSACFG::ValueId> SSACFGBuilder::visitFunctionCall(FunctionCall const
 
 SSACFG::ValueId SSACFGBuilder::zero()
 {
-	return m_graph.newLiteral(debugDataOf(currentBlock()), 0u);
+	return m_graph.newLiteral(currentBlockDebugData(), 0u);
 }
 
 SSACFG::ValueId SSACFGBuilder::readVariable(Scope::Variable const& _variable, SSACFG::BlockId _block)
 {
-	if (auto const& def = currentDef(_variable, _block))
-		return *def;
+	auto const& def = currentDef(_variable, _block);
+	if (def.hasValue())
+		return def;
 	return readVariableRecursive(_variable, _block);
 }
 
@@ -646,9 +510,9 @@ SSACFG::ValueId SSACFGBuilder::readVariableRecursive(Scope::Variable const& _var
 	SSACFG::ValueId val;
 	if (!info.sealed)
 	{
-		// incomplete block
+		// incomplete block: create a phi and defer upsilon emission until the block is sealed
 		val = m_graph.newPhi(_block);
-		block.phis.insert(val);
+		block.phis.push_back(val);
 		info.incompletePhis.emplace_back(val, _variable);
 	}
 	else if (block.entries.size() == 1)
@@ -656,27 +520,29 @@ SSACFG::ValueId SSACFGBuilder::readVariableRecursive(Scope::Variable const& _var
 		val = readVariable(_variable, *block.entries.begin());
 	else
 	{
-		// Break potential cycles with operandless phi
+		// Break potential cycles with an argument-less phi; emit upsilons for all predecessors.
 		val = m_graph.newPhi(_block);
-		block.phis.insert(val);
+		block.phis.push_back(val);
 		writeVariable(_variable, _block, val);
-		// we call tryRemoveTrivialPhi explicitly opposed to what is presented in Algorithm 2, as our implementation
-		// does not call it in addPhiOperands to avoid removing phis in unsealed blocks
-		val = tryRemoveTrivialPhi(addPhiOperands(_variable, val));
+		addPhiOperands(_variable, val);
 	}
 	writeVariable(_variable, _block, val);
 	return val;
 }
 
-SSACFG::ValueId SSACFGBuilder::addPhiOperands(Scope::Variable const& _variable, SSACFG::ValueId _phi)
+void SSACFGBuilder::addPhiOperands(Scope::Variable const& _variable, SSACFG::ValueId _phi)
 {
 	for (auto const& pred: m_graph.block(m_graph.phiInfo(_phi).block).entries)
 	{
-		auto const var = readVariable(_variable, pred);
-		m_graph.phiInfo(_phi).arguments.emplace_back(var);
+		auto const val = readVariable(_variable, pred);
+		emitUpsilon(pred, val, _phi);
 	}
-	// we call tryRemoveTrivialPhi explicitly to avoid removing trivial phis in unsealed blocks
-	return _phi;
+}
+
+void SSACFGBuilder::emitUpsilon(SSACFG::BlockId _block, SSACFG::ValueId _value, SSACFG::ValueId _phi)
+{
+	yulAssert(_phi.isPhi());
+	m_graph.block(_block).upsilons.emplace_back(SSACFG::Upsilon{_value, _phi});
 }
 
 void SSACFGBuilder::writeVariable(Scope::Variable const& _variable, SSACFG::BlockId _block, SSACFG::ValueId _value)
@@ -687,7 +553,7 @@ void SSACFGBuilder::writeVariable(Scope::Variable const& _variable, SSACFG::Bloc
 Scope::Function const& SSACFGBuilder::lookupFunction(YulName _name) const
 {
 	Scope::Function const* function = nullptr;
-	yulAssert(m_scope->lookup(_name, util::GenericVisitor{
+	yulAssert(m_scope->lookup(_name, solidity::util::GenericVisitor{
 		[](Scope::Variable&) { yulAssert(false, "Expected function name."); },
 		[&](Scope::Function& _function) { function = &_function; }
 	}), "Function name not found.");
@@ -699,7 +565,7 @@ Scope::Variable const& SSACFGBuilder::lookupVariable(YulName _name) const
 {
 	yulAssert(m_scope, "");
 	Scope::Variable const* var = nullptr;
-	if (m_scope->lookup(_name, util::GenericVisitor{
+	if (m_scope->lookup(_name, solidity::util::GenericVisitor{
 		[&](Scope::Variable const& _var) { var = &_var; },
 		[](Scope::Function const&)
 		{
@@ -715,15 +581,12 @@ Scope::Variable const& SSACFGBuilder::lookupVariable(YulName _name) const
 
 void SSACFGBuilder::sealBlock(SSACFG::BlockId _block)
 {
-	// this method deviates from Algorithm 4 in the reference paper,
-	// as it would lead to tryRemoveTrivialPhi being called on unsealed blocks
 	auto& info = blockInfo(_block);
 	yulAssert(!info.sealed, "Trying to seal already sealed block.");
+	// emit upsilons for all incomplete phis before marking the block as sealed
 	for (auto&& [phi, variable] : info.incompletePhis)
 		addPhiOperands(variable, phi);
 	info.sealed = true;
-	for (auto& [phi, _]: info.incompletePhis)
-		phi = tryRemoveTrivialPhi(phi);
 }
 
 
@@ -734,14 +597,15 @@ void SSACFGBuilder::conditionalJump(
 	SSACFG::BlockId _zero
 )
 {
+	if (m_graph.debugInfo)
+		m_graph.debugInfo->setExitDebugData(m_currentBlock, std::move(_debugData));
 	currentBlock().exit = SSACFG::BasicBlock::ConditionalJump{
-		std::move(_debugData),
 		_condition,
 		_nonZero,
 		_zero
 	};
-	m_graph.block(_nonZero).entries.insert(m_currentBlock);
-	m_graph.block(_zero).entries.insert(m_currentBlock);
+	m_graph.block(_nonZero).entries.push_back(m_currentBlock);
+	m_graph.block(_zero).entries.push_back(m_currentBlock);
 	m_currentBlock = {};
 }
 
@@ -750,34 +614,18 @@ void SSACFGBuilder::jump(
 	SSACFG::BlockId _target
 )
 {
-	currentBlock().exit = SSACFG::BasicBlock::Jump{std::move(_debugData), _target};
+	if (m_graph.debugInfo)
+		m_graph.debugInfo->setExitDebugData(m_currentBlock, std::move(_debugData));
+	currentBlock().exit = SSACFG::BasicBlock::Jump{_target};
 	yulAssert(!blockInfo(_target).sealed);
-	m_graph.block(_target).entries.insert(m_currentBlock);
+	m_graph.block(_target).entries.push_back(m_currentBlock);
 	m_currentBlock = _target;
-}
-
-void SSACFGBuilder::tableJump(
-	langutil::DebugData::ConstPtr _debugData,
-	SSACFG::ValueId _value,
-	std::map<u256, SSACFG::BlockId> _cases,
-	SSACFG::BlockId _defaultCase)
-{
-	for (auto caseBlock: _cases | ranges::views::values)
-	{
-		yulAssert(!blockInfo(caseBlock).sealed);
-		m_graph.block(caseBlock).entries.insert(m_currentBlock);
-	}
-	yulAssert(!blockInfo(_defaultCase).sealed);
-	m_graph.block(_defaultCase).entries.insert(m_currentBlock);
-	currentBlock().exit = SSACFG::BasicBlock::JumpTable{std::move(_debugData), _value, std::move(_cases), _defaultCase};
-	m_currentBlock = {};
 }
 
 FunctionDefinition const* SSACFGBuilder::findFunctionDefinition(Scope::Function const* _function) const
 {
-	auto it = std::find_if(
-			m_functionDefinitions.begin(),
-			m_functionDefinitions.end(),
+	auto it = ranges::find_if(
+			m_functionDefinitions,
 			[&_function](auto const& _entry) { return std::get<0>(_entry) == _function; }
 		);
 	if (it != m_functionDefinitions.end())
