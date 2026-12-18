@@ -115,30 +115,27 @@ BOOST_AUTO_TEST_CASE(metadata_stamp)
 			else
 			{
 				bytes hash;
-				std::string hashMethod;
 				if (metadataHash == CompilerStack::MetadataHash::IPFS)
 				{
 					hash = util::ipfsHash(metadata);
 					BOOST_REQUIRE(hash.size() == 34);
-					hashMethod = "ipfs";
 				}
 				else
 				{
 					hash = util::bzzr1Hash(metadata).asBytes();
 					BOOST_REQUIRE(hash.size() == 32);
-					hashMethod = "bzzr1";
 				}
 
 				if (metadataFormat != CompilerStack::MetadataFormat::NoMetadata)
 				{
 					BOOST_CHECK(cborMetadata.size() == 2);
-					BOOST_CHECK(cborMetadata.count(hashMethod) == 1);
-					BOOST_CHECK(cborMetadata.at(hashMethod) == util::toHex(hash));
+					BOOST_REQUIRE(cborMetadata.contains("tron"));
+					BOOST_CHECK(cborMetadata.at("tron") == util::toHex(hash));
 				}
 			}
 
 			if (metadataFormat == CompilerStack::MetadataFormat::NoMetadata)
-				BOOST_CHECK(cborMetadata.count("solc") == 0);
+				BOOST_CHECK(cborMetadata.empty());
 			else
 			{
 				BOOST_CHECK(cborMetadata.count("solc") == 1);
@@ -146,6 +143,7 @@ BOOST_AUTO_TEST_CASE(metadata_stamp)
 					BOOST_CHECK(cborMetadata.at("solc") == util::toHex(VersionCompactBytes));
 				else
 					BOOST_CHECK(cborMetadata.at("solc") == VersionStringStrict);
+				BOOST_CHECK(!cborMetadata.contains("experimental"));
 			}
 		}
 }
@@ -177,6 +175,7 @@ BOOST_AUTO_TEST_CASE(metadata_stamp_experimental)
 			compilerStack.setEVMVersion(solidity::test::CommonOptions::get().evmVersion());
 			compilerStack.setOptimiserSettings(solidity::test::CommonOptions::get().optimize);
 			compilerStack.setMetadataHash(metadataHash);
+			compilerStack.setExperimental(true); // Experimental pragma requires it
 			BOOST_REQUIRE_MESSAGE(compilerStack.compile(), "Compiling contract failed");
 			bytes const& bytecode = compilerStack.runtimeObject("test").bytecode;
 			std::string const& metadata = compilerStack.metadata("test");
@@ -188,30 +187,27 @@ BOOST_AUTO_TEST_CASE(metadata_stamp_experimental)
 			else
 			{
 				bytes hash;
-				std::string hashMethod;
 				if (metadataHash == CompilerStack::MetadataHash::IPFS)
 				{
 					hash = util::ipfsHash(metadata);
 					BOOST_REQUIRE(hash.size() == 34);
-					hashMethod = "ipfs";
 				}
 				else
 				{
 					hash = util::bzzr1Hash(metadata).asBytes();
 					BOOST_REQUIRE(hash.size() == 32);
-					hashMethod = "bzzr1";
 				}
 
 				if (metadataFormat != CompilerStack::MetadataFormat::NoMetadata)
 				{
 					BOOST_CHECK(cborMetadata.size() == 3);
-					BOOST_CHECK(cborMetadata.count(hashMethod) == 1);
-					BOOST_CHECK(cborMetadata.at(hashMethod) == util::toHex(hash));
+					BOOST_REQUIRE(cborMetadata.contains("tron"));
+					BOOST_CHECK(cborMetadata.at("tron") == util::toHex(hash));
 				}
 			}
 
 			if (metadataFormat == CompilerStack::MetadataFormat::NoMetadata)
-				BOOST_CHECK(cborMetadata.count("solc") == 0);
+				BOOST_CHECK(cborMetadata.empty());
 			else
 			{
 				BOOST_CHECK(cborMetadata.count("solc") == 1);
@@ -219,15 +215,15 @@ BOOST_AUTO_TEST_CASE(metadata_stamp_experimental)
 					BOOST_CHECK(cborMetadata.at("solc") == util::toHex(VersionCompactBytes));
 				else
 					BOOST_CHECK(cborMetadata.at("solc") == VersionStringStrict);
-				BOOST_CHECK(cborMetadata.count("experimental") == 1);
+				BOOST_CHECK(cborMetadata.contains("experimental"));
 				BOOST_CHECK(cborMetadata.at("experimental") == "true");
 			}
 		}
 }
 
-BOOST_AUTO_TEST_CASE(metadata_eof_experimental)
+BOOST_AUTO_TEST_CASE(metadata_viair_experimental)
 {
-	// Check that setting an EOF version results in the experimental flag being set.
+	// TRON marks via-IR bytecode as experimental even without experimental mode.
 	char const* sourceCode = R"(
 		pragma solidity >=0.0;
 		contract test {
@@ -245,7 +241,6 @@ BOOST_AUTO_TEST_CASE(metadata_eof_experimental)
 		compilerStack.setSources({{"", sourceCode}});
 		compilerStack.setEVMVersion(solidity::test::CommonOptions::get().evmVersion());
 		compilerStack.setViaIR(true);
-		compilerStack.setEOFVersion(solidity::test::CommonOptions::get().eofVersion());
 		compilerStack.setOptimiserSettings(solidity::test::CommonOptions::get().optimize);
 		BOOST_REQUIRE_MESSAGE(compilerStack.compile(), "Compiling contract failed");
 		bytes const& bytecode = compilerStack.runtimeObject("test").bytecode;
@@ -254,10 +249,7 @@ BOOST_AUTO_TEST_CASE(metadata_eof_experimental)
 
 		auto const cborMetadata = requireParsedCBORMetadata(bytecode, metadataFormat);
 
-		if (
-			metadataFormat == CompilerStack::MetadataFormat::NoMetadata ||
-			!solidity::test::CommonOptions::get().eofVersion().has_value()
-		)
+		if (metadataFormat == CompilerStack::MetadataFormat::NoMetadata)
 			BOOST_CHECK(cborMetadata.count("experimental") == 0);
 		else
 		{
@@ -414,7 +406,52 @@ BOOST_AUTO_TEST_CASE(metadata_viair)
 			CompilerStack::MetadataFormat::WithReleaseVersionTag
 		);
 
-		BOOST_CHECK(parsedCBORMetadata.count("experimental") == 0);
+		BOOST_CHECK(parsedCBORMetadata.contains("experimental") == _viaIR);
+	};
+
+	check(sourceCode, true);
+	check(sourceCode, false);
+}
+
+BOOST_AUTO_TEST_CASE(metadata_viassacfg)
+{
+	static auto constexpr sourceCode = R"(
+		pragma solidity >=0.0;
+		contract test {
+		}
+	)";
+
+	auto check = [](char const* _src, bool _viaSSACFG)
+	{
+		CompilerStack compilerStack;
+		compilerStack.setSources({{"", _src}});
+		compilerStack.setEVMVersion(solidity::test::CommonOptions::get().evmVersion());
+		compilerStack.setOptimiserSettings(solidity::test::CommonOptions::get().optimize);
+		compilerStack.setViaIR(true);
+		compilerStack.setExperimental(true);
+		compilerStack.setViaSSACFG(_viaSSACFG);
+		BOOST_REQUIRE_MESSAGE(compilerStack.compile(), "Compiling contract failed");
+
+		Json metadata;
+		BOOST_REQUIRE(util::jsonParseStrict(compilerStack.metadata("test"), metadata));
+		BOOST_CHECK(solidity::test::isValidMetadata(metadata));
+		BOOST_CHECK(metadata.contains("settings"));
+		BOOST_CHECK(metadata["settings"].contains("viaIR"));
+		BOOST_CHECK(metadata["settings"]["viaIR"].get<bool>());
+		if (_viaSSACFG)
+		{
+			BOOST_CHECK(metadata["settings"].contains("viaSSACFG"));
+			BOOST_CHECK(metadata["settings"]["viaSSACFG"].get<bool>());
+		}
+		else
+			BOOST_CHECK(!metadata["settings"].contains("viaSSACFG"));
+
+		std::map<std::string, std::string> const parsedCBORMetadata = requireParsedCBORMetadata(
+			compilerStack.runtimeObject("test").bytecode,
+			CompilerStack::MetadataFormat::WithReleaseVersionTag
+		);
+
+		BOOST_CHECK(parsedCBORMetadata.contains("experimental"));
 	};
 
 	check(sourceCode, true);

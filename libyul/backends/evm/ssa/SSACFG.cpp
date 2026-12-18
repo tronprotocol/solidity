@@ -18,6 +18,7 @@
 
 #include <libyul/backends/evm/ssa/SSACFG.h>
 
+#include <libyul/backends/evm/ssa/ControlFlowGraphs.h>
 #include <libyul/backends/evm/ssa/LivenessAnalysis.h>
 #include <libyul/backends/evm/ssa/JunkAdmittingBlocksFinder.h>
 #include <libyul/backends/evm/ssa/io/DotExporterBase.h>
@@ -25,11 +26,9 @@
 #include <libsolutil/StringUtils.h>
 #include <libsolutil/Visitor.h>
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wtautological-compare"
 #include <fmt/ranges.h>
-#pragma GCC diagnostic pop
 
+#include <range/v3/view/transform.hpp>
 #include <range/v3/view/zip.hpp>
 
 using namespace solidity;
@@ -40,25 +39,30 @@ using namespace solidity::yul::ssa;
 namespace
 {
 
-std::string formatPhi(SSACFG const& _cfg, SSACFG::PhiValue const& _phiValue)
+/// Build a human-readable Phi/Upsilon annotation for a phi value.
+/// Shows which upsilons feed it, listed per predecessor block.
+std::string formatPhi(SSACFG const& _cfg, SSACFG::ValueId _phiId)
 {
-	auto const transform = [&](SSACFG::ValueId const& valueId) { return valueId.str(_cfg); };
-	std::vector<std::string> formattedArgs;
-	formattedArgs.reserve(_phiValue.arguments.size());
-	for (auto const& [arg, entry]: ranges::zip_view(_phiValue.arguments | ranges::views::transform(transform), _cfg.block(_phiValue.block).entries))
-		formattedArgs.push_back(fmt::format("Block {} => {}", entry.value, arg));
-	if (!formattedArgs.empty())
-		return fmt::format("φ(\\l\\\n\t{}\\l\\\n)", fmt::join(formattedArgs, ",\\l\\\n\t"));
-	else
-		return "φ()";
+	// Collect all upsilons targeting _phiId from the whole CFG.
+	std::vector<std::string> formattedUpsilons;
+	for (SSACFG::BlockId::ValueType bv = 0; bv < _cfg.numBlocks(); ++bv)
+		for (auto const& u: _cfg.block(SSACFG::BlockId{bv}).upsilons)
+			if (u.phi == _phiId)
+				formattedUpsilons.push_back(
+					fmt::format("Block {} => {}", bv, u.value.str(_cfg))
+				);
+	if (!formattedUpsilons.empty())
+		return fmt::format("φ(\\l\\\n\t{}\\l\\\n)", fmt::join(formattedUpsilons, ",\\l\\\n\t"));
+	return "φ()";
 }
 
 class SSACFGDotExporter: public io::DotExporterBase
 {
 public:
-	SSACFGDotExporter(SSACFG const& _cfg, size_t _functionIndex, LivenessAnalysis const* _liveness):
+	SSACFGDotExporter(SSACFG const& _cfg, size_t _functionIndex, LivenessAnalysis const* _liveness, ControlFlowGraphs const* _controlFlow):
 		DotExporterBase(_cfg, _functionIndex),
-		m_liveness(_liveness)
+		m_liveness(_liveness),
+		m_controlFlow(_controlFlow)
 	{
 		if (_liveness)
 			m_junkAdmittingBlocks = std::make_unique<JunkAdmittingBlocksFinder>(_cfg, _liveness->topologicalSort());
@@ -96,23 +100,18 @@ protected:
 			_out << fmt::format("\\\nBlock {}\\n", _blockId.value);
 
 		for (auto const& phi: block.phis)
+			_out << fmt::format("phi{} := {}\\l\\\n", phi.value(), formatPhi(m_cfg, phi));
+		for (auto const opId: block.operations)
 		{
-			auto const& phiInfo = m_cfg.phiInfo(phi);
-			_out << fmt::format("phi{} := {}\\l\\\n", phi.value(), formatPhi(m_cfg, phiInfo));
-		}
-		for (auto const& operation: block.operations)
-		{
+			auto const& operation = m_cfg.operation(opId);
 			std::string const label = std::visit(GenericVisitor{
-				[&](SSACFG::Call const& _call) {
-					return _call.function.get().name.str();
+				[&](SSACFG::Call const& _call) -> std::string {
+					if (m_controlFlow)
+						return m_controlFlow->functionGraph(_call.graphID)->name;
+					return fmt::format("func{}", _call.graphID);
 				},
-				[&](SSACFG::BuiltinCall const& _call) {
-					return _call.builtin.get().name;
-				},
-				[&](SSACFG::LiteralAssignment const&)
-				{
-					yulAssert(operation.inputs.size() == 1);
-					return operation.inputs.back().str(m_cfg);
+				[&](SSACFG::BuiltinCall const& _call) -> std::string {
+					return m_cfg.evmDialect.builtin(_call.builtin).name;
 				}
 			}, operation.kind);
 			if (!operation.outputs.empty())
@@ -120,17 +119,11 @@ protected:
 					"{} := ",
 					fmt::join(operation.outputs | ranges::views::transform(valueToString), ", ")
 				);
-			if (std::holds_alternative<SSACFG::LiteralAssignment>(operation.kind))
-				_out << fmt::format(
-					"{}\\l\\\n",
-					escapeLabel(label)
-				);
-			else
-				_out << fmt::format(
-					"{}({})\\l\\\n",
-					escapeLabel(label),
-					fmt::join(operation.inputs | ranges::views::transform(valueToString), ", ")
-				);
+			_out << fmt::format(
+				"{}({})\\l\\\n",
+				escapeLabel(label),
+				fmt::join(operation.inputs | ranges::views::transform(valueToString), ", ")
+			);
 		}
 	}
 
@@ -150,35 +143,22 @@ protected:
 
 private:
 	LivenessAnalysis const* m_liveness;
+	ControlFlowGraphs const* m_controlFlow;
 	std::unique_ptr<JunkAdmittingBlocksFinder> m_junkAdmittingBlocks;
 };
 
 }
 
-std::string SSACFG::ValueId::str(SSACFG const& _cfg) const
-{
-	if (!hasValue())
-		return "INVALID";
-	switch (kind())
-	{
-		case Kind::Literal:  return toCompactHexWithPrefix(_cfg.literalInfo(*this).value);
-		case Kind::Variable: return fmt::format("v{}", value());
-		case Kind::Phi: return fmt::format("phi{}", value());
-		case Kind::Unreachable: return "[unreachable]";
-	}
-	unreachable();
-}
-
-
 std::string SSACFG::toDot(
 	bool _includeDiGraphDefinition,
 	std::optional<size_t> _functionIndex,
-	LivenessAnalysis const* _liveness
+	LivenessAnalysis const* _liveness,
+	ControlFlowGraphs const* _controlFlow
 ) const
 {
-	SSACFGDotExporter exporter(*this, _functionIndex.value_or(function ? 1 : 0), _liveness);
-	if (function)
-		return exporter.exportFunction(*function, _includeDiGraphDefinition);
+	SSACFGDotExporter exporter(*this, _functionIndex.value_or(isMainGraph() ? 0 : 1), _liveness, _controlFlow);
+	if (!isMainGraph())
+		return exporter.exportFunction(*this, _includeDiGraphDefinition);
 	else
 		return exporter.exportBlocks(entry, _includeDiGraphDefinition);
 }

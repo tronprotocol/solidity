@@ -22,12 +22,9 @@ using namespace solidity::yul::ssa;
 
 PhiInverse::PhiInverse(SSACFG const& _cfg, SSACFG::BlockId const& _from, SSACFG::BlockId const& _to)
 {
-	auto const argIndex = _cfg.phiArgumentIndex(_from, _to);
-	for (auto const& phiId: _cfg.block(_to).phis)
-	{
-		auto const& phiInfo = _cfg.phiInfo(phiId);
-		m_phiToPreImage[phiId] = phiInfo.arguments[argIndex];
-	}
+	for (auto const& [phiValue, phi]: _cfg.block(_from).upsilons)
+		if (_cfg.phiInfo(phi).block == _to)
+			m_phiToPreImage[phi] = phiValue;
 }
 
 bool PhiInverse::noOp() const
@@ -37,7 +34,7 @@ bool PhiInverse::noOp() const
 
 SSACFG::ValueId PhiInverse::operator()(SSACFG::ValueId _valueId) const
 {
-	return util::valueOrDefault(m_phiToPreImage, _valueId, _valueId);
+	return solidity::util::valueOrDefault(m_phiToPreImage, _valueId, _valueId);
 }
 
 std::map<SSACFG::ValueId, SSACFG::ValueId> const& PhiInverse::data() const

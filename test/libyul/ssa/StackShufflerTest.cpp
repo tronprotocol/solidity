@@ -18,9 +18,9 @@
 
 #include <test/libyul/ssa/StackShufflerTest.h>
 
-#include <libyul/backends/evm/ssa/LivenessAnalysis.h>
 #include <libyul/backends/evm/ssa/Stack.h>
 #include <libyul/backends/evm/ssa/StackShuffler.h>
+#include <libyul/backends/evm/ssa/StackSlotLiveness.h>
 
 #include <range/v3/view/split.hpp>
 
@@ -50,21 +50,22 @@ std::string_view constexpr parserKeyInitialStack {"initial"};
 std::string_view constexpr parserKeyStackTop {"targetStackTop"};
 std::string_view constexpr parserKeyTailSet {"targetStackTailSet"};
 std::string_view constexpr parserKeyStackSize {"targetStackSize"};
+std::string_view constexpr parserKeyAllowSpilling {"allowSpilling"};
+std::string_view constexpr parserKeyInitialSpilled {"initialSpilledSet"};
 
-using Liveness = LivenessAnalysis::LivenessData;
 using Slot = StackSlot;
 using ValueId = SSACFG::ValueId;
 struct StackManipulationCallbacks
 {
-	void swap(size_t _depth) const
+	void swap(StackDepth _depth) const
 	{
 		if (hook)
-			(*hook)(fmt::format("SWAP{}", _depth));
+			(*hook)(fmt::format("SWAP{}", _depth.value));
 	}
-	void dup(size_t const _depth) const
+	void dup(StackDepth const _depth) const
 	{
 		if (hook)
-			(*hook)(fmt::format("DUP{}", _depth));
+			(*hook)(fmt::format("DUP{}", _depth.value));
 	}
 	void push(Slot const& _slot) const
 	{
@@ -97,24 +98,34 @@ Slot parseSlot(std::string_view token)
 
 	if (token.starts_with("v"))
 	{
-		if (auto const num = util::parseArithmetic<ValueId::ValueType>(token.substr(1)))
+		if (auto const num = solidity::util::parseArithmetic<ValueId::ValueType>(token.substr(1)))
 			return Slot::makeValueID(ValueId::makeVariable(*num));
 		throw std::runtime_error(fmt::format("Couldn't parse variable token: {}", token));
 	}
 
 	if (token.starts_with("phi"))
 	{
-		if (auto const num = util::parseArithmetic<ValueId::ValueType>(token.substr(3)))
+		if (auto const num = solidity::util::parseArithmetic<ValueId::ValueType>(token.substr(3)))
 			return Slot::makeValueID(ValueId::makePhi(*num));
 		throw std::runtime_error(fmt::format("Couldn't parse phi token: {}", token));
 	}
 
 	if (token.starts_with("lit"))
 	{
-		if (auto const num = util::parseArithmetic<ValueId::ValueType>(token.substr(3)))
+		if (auto const num = solidity::util::parseArithmetic<ValueId::ValueType>(token.substr(3)))
 			return Slot::makeValueID(ValueId::makeLiteral(*num));
 		throw std::runtime_error(fmt::format("Couldn't parse literal token: {}", token));
 	}
+
+	static constexpr std::string_view returnLabelPrefix = "ReturnLabel[";
+	if (token.starts_with(returnLabelPrefix) && token.ends_with("]"))
+	{
+		auto const inner = token.substr(returnLabelPrefix.size(), token.size() - returnLabelPrefix.size() - 1);
+		if (auto const num = solidity::util::parseArithmetic<ControlFlowGraphs::FunctionGraphID>(inner))
+			return Slot::makeFunctionReturnLabel(*num);
+		throw std::runtime_error(fmt::format("Couldn't parse ReturnLabel token: {}", token));
+	}
+
 	throw std::runtime_error(fmt::format("Unknown token: {}", token));
 }
 
@@ -148,33 +159,40 @@ TestStack::Data parseSlots(std::string_view _input, char const brackBegin = '[',
 }
 
 /// Parse liveness like "{phi109, phi150, v172}"
-/// Returns Liveness with reference count 1 for each value
-Liveness parseLiveness(std::string_view _input)
+/// Returns StackSlotLiveness with reference count 1 for each value
+StackSlotLiveness parseLiveness(std::string_view _input)
 {
 	auto const slots = parseSlots(_input, '{', '}');
-	std::vector<std::pair<ValueId, uint32_t>> liveCounts;
-	liveCounts.reserve(slots.size());
+	StackSlotLiveness::Entries entries;
+	entries.reserve(slots.size());
 	for (auto const& slot: slots)
 	{
 		yulAssert(slot.isValueID(), "Only value IDs are permitted in liveness definition.");
-		liveCounts.emplace_back(slot.valueID(), 1);
+		entries.emplace_back(slot, 1u);
 	}
-	return {liveCounts.begin(), liveCounts.end()};
+	return StackSlotLiveness{std::move(entries)};
 }
 
 struct ShuffleTestInput
 {
 	std::optional<TestStack::Data> initial;
 	std::optional<TestStack::Data> targetStackTop;
-	std::optional<Liveness> targetStackTailSet;
+	StackSlotLiveness targetStackTailSet{};
 	std::optional<size_t> targetStackSize;
+	bool allowSpilling = false;
+	SpilledVariables initialSpilledSet{};
 
 	bool valid() const
 	{
-		return initial.has_value() &&
+		bool const fullySpecified =
+			initial.has_value() &&
 			targetStackTop.has_value() &&
-			targetStackTailSet.has_value() &&
 			targetStackSize.has_value();
+		bool const exactMode =
+			initial.has_value() &&
+			targetStackTop.has_value() &&
+			!targetStackSize.has_value();
+		return fullySpecified || exactMode;
 	}
 
 	static ShuffleTestInput parse(std::string_view _source)
@@ -216,12 +234,39 @@ struct ShuffleTestInput
 				result.targetStackTailSet = parseLiveness(value);
 			else if (key == parserKeyStackSize)
 			{
-				if (auto num = util::parseArithmetic<std::size_t>(value))
+				if (auto num = solidity::util::parseArithmetic<std::size_t>(value))
 					result.targetStackSize = *num;
 				else
 					throw std::runtime_error(fmt::format("Couldn't parse targetStackSize: {}", value));
 			}
+			else if (key == parserKeyAllowSpilling)
+			{
+				if (value == "true")
+					result.allowSpilling = true;
+				else if (value == "false")
+					result.allowSpilling = false;
+				else
+					throw std::runtime_error(fmt::format("Couldn't parse allowSpilling: {}", value));
+			}
+			else if (key == parserKeyInitialSpilled)
+			{
+				auto const spillSet = parseLiveness(value);
+				for (auto const& slot: spillSet | ranges::views::keys)
+				{
+					yulAssert(slot.isValueID());
+					result.initialSpilledSet.spill(slot.valueID());
+				}
+			}
 
+		}
+
+		if (result.valid() && !result.targetStackSize)
+		{
+			yulAssert(
+				result.targetStackTailSet.empty(),
+				"Can only infer target stack size if targetStackTailSet is empty / unset."
+			);
+			result.targetStackSize = result.targetStackTop->size();
 		}
 		return result;
 	}
@@ -235,22 +280,58 @@ class TraceRecorder
 	static char constexpr junkSymbol = '*';
 
 public:
-	TraceRecorder(std::ostream& _out, TestStack::Data const& _targetArgs, Liveness const& _targetTail, size_t _targetStackSize):
+	TraceRecorder(
+		std::ostream& _out,
+		TestStack::Data const& _targetArgs,
+		StackSlotLiveness const& _targetTail,
+		size_t _targetStackSize,
+		SpilledVariables const& _spillSet
+	):
 		m_out(_out),
 		m_targetArgs(_targetArgs),
 		m_targetTail(_targetTail),
+		m_spillSet(_spillSet),
 		m_targetStackSize(_targetStackSize),
 		m_targetTailSize(
 			[&] {
 				yulAssert(_targetStackSize >= m_targetArgs.size());
 				return _targetStackSize - m_targetArgs.size();
 			}()
+		),
+		m_tailSetStr(
+			fmt::format(
+				"{{{}}}",
+				fmt::join(
+					m_targetTail | ranges::views::keys | ranges::views::transform(
+						[this](Slot const& _slot) {
+							std::string const suffix = (_slot.isValueID() && m_spillSet.isSpilled(_slot.valueID())) ? "*" : "";
+							return slotToString(_slot) + suffix;
+						}
+					),
+					", "
+				)
+			)
+		),
+		// Width of the phantom "tail annotation" column, shown only when the set is non-empty
+		// but the tail region has zero real columns (all tail-set members spilled or coinciding
+		// with args)
+		m_tailAnnotationWidth(
+			m_targetTailSize == 0 && !m_targetTail.empty() ? m_tailSetStr.size() + 2 : 0
 		)
 	{}
 
 	void record(std::string const& _operation, TestStack::Data const& _stack)
 	{
 		m_entries.push_back(TraceEntry{_operation, _stack});
+	}
+
+	void truncate(size_t const _maxEntries)
+	{
+		if (m_entries.size() > _maxEntries)
+		{
+			m_entries.resize(_maxEntries);
+			m_truncated = true;
+		}
 	}
 
 	~TraceRecorder()
@@ -265,14 +346,30 @@ public:
 		if (maxStackDepth == 0)
 			return;
 
+		std::size_t const numColumns = std::max(maxStackDepth, m_targetStackSize);
+		std::vector columnWidths(numColumns, slotColumnWidth);
+		for (const auto& [operation, stackAfter]: m_entries)
+			for (std::size_t i = 0; i < stackAfter.size(); ++i)
+			{
+				std::string const slotStr = stackAfter[i].isJunk() ? std::string(1, junkSymbol) : slotToString(stackAfter[i]);
+				columnWidths[i] = std::max(columnWidths[i], slotStr.size() + 1);
+			}
+		for (std::size_t i = 0; i < m_targetArgs.size() && m_targetTailSize + i < numColumns; ++i)
+		{
+			std::string const slotStr = m_targetArgs[i].isJunk() ? std::string(1, junkSymbol) : slotToString(m_targetArgs[i]);
+			columnWidths[m_targetTailSize + i] = std::max(columnWidths[m_targetTailSize + i], slotStr.size() + 1);
+		}
+
 		bool const hasExcess = maxStackDepth > m_targetStackSize;
 
-		emitHeader(maxStackDepth, hasExcess);
-		emitSeparatorLine(maxStackDepth, hasExcess);
+		emitHeader(hasExcess, columnWidths);
+		emitSeparatorLine(hasExcess, columnWidths);
 		for (auto const& entry: m_entries)
-			emitDataRow(entry, hasExcess);
-		emitSeparatorLine(maxStackDepth, hasExcess);
-		emitTargetRow(hasExcess);
+			emitDataRow(entry, hasExcess, columnWidths);
+		if (m_truncated)
+			m_out << fmt::format("{:>{}}", "...", operationColumnWidth) << "|\n";
+		emitSeparatorLine(hasExcess, columnWidths);
+		emitTargetRow(hasExcess, columnWidths);
 	}
 
 private:
@@ -283,10 +380,25 @@ private:
 
 	std::ostream& m_out;
 	std::vector<TraceEntry> m_entries;
+	bool m_truncated = false;
 	TestStack::Data const& m_targetArgs;
-	Liveness const& m_targetTail;
+	StackSlotLiveness const& m_targetTail;
+	SpilledVariables const& m_spillSet;
 	size_t const m_targetStackSize;
 	size_t const m_targetTailSize;
+	std::string const m_tailSetStr;
+	size_t const m_tailAnnotationWidth;
+
+	void emitTailAnnotationColumn(std::string_view _content, char const _filler, char const _junction) const
+	{
+		if (m_tailAnnotationWidth == 0)
+			return;
+		if (_content.empty())
+			m_out << std::string(m_tailAnnotationWidth, _filler);
+		else
+			m_out << fmt::format("{:>{}}", _content, m_tailAnnotationWidth);
+		m_out << ' ' << _junction;
+	}
 
 	void emitSeparator(size_t const _index, bool const _hasExcess, char const _junction) const
 	{
@@ -296,69 +408,69 @@ private:
 			m_out << ' ' << _junction;
 	}
 
-	void emitHeader(size_t const _maxStackDepth, bool const _hasExcess) const
+	void emitHeader(bool const _hasExcess, std::vector<std::size_t> const& _columnWidths) const
 	{
 		m_out << fmt::format("{:>{}}", "", operationColumnWidth) << "|";
-		for (size_t i = 0; i < _maxStackDepth; ++i)
+		emitTailAnnotationColumn({}, ' ', '|');
+		for (std::size_t i = 0; i < _columnWidths.size(); ++i)
 		{
 			emitSeparator(i, _hasExcess, '|');
-			m_out << fmt::format("{:>{}}", i, slotColumnWidth);
+			m_out << fmt::format("{:>{}}", i, _columnWidths[i]);
 		}
 		m_out << "\n";
 	}
 
-	void emitSeparatorLine(size_t const _maxStackDepth, bool const _hasExcess) const
+	void emitSeparatorLine(bool const _hasExcess, std::vector<std::size_t> const& _columnWidths) const
 	{
 		m_out << fmt::format("{:>{}}", "", operationColumnWidth) << '+';
-		for (size_t i = 0; i < _maxStackDepth; ++i)
+		emitTailAnnotationColumn({}, '-', '+');
+		for (std::size_t i = 0; i < _columnWidths.size(); ++i)
 		{
 			emitSeparator(i, _hasExcess, '+');
-			m_out << std::string(slotColumnWidth, '-');
+			m_out << std::string(_columnWidths[i], '-');
 		}
 		m_out << '\n';
 	}
 
-	void emitDataRow(TraceEntry const& _entry, bool const _hasExcess) const
+	void emitDataRow(TraceEntry const& _entry, bool const _hasExcess, std::vector<std::size_t> const& _columnWidths) const
 	{
 		m_out << fmt::format("{:>{}}", _entry.operation, operationColumnWidth) << "|";
+		emitTailAnnotationColumn({}, ' ', '|');
 		for (size_t i = 0; i < _entry.stackAfter.size(); ++i)
 		{
 			emitSeparator(i, _hasExcess, '|');
 			auto const& slot = _entry.stackAfter[i];
 			std::string slotStr = slot.isJunk() ? std::string(1, junkSymbol) : slotToString(slot);
-			m_out << fmt::format("{:>{}}", slotStr, slotColumnWidth);
+			m_out << fmt::format("{:>{}}", slotStr, _columnWidths[i]);
 		}
 		m_out << '\n';
 	}
 
-	void emitTargetRow(bool const _hasExcess) const
+	void emitTargetRow(bool const _hasExcess, std::vector<size_t> const& _columnWidths) const
 	{
 		m_out << fmt::format("{:>{}}", "(target)", operationColumnWidth) << "|";
 
 		// Print tail region with set notation
 		if (m_targetTailSize > 0 && !(m_targetTail.empty() && m_targetArgs.empty()))
 		{
-			std::string const tailSetStr = fmt::format(
-				"{{{}}}",
-				fmt::join(
-					m_targetTail | ranges::views::keys | ranges::views::transform(
-						[](auto const& id) { return slotToString(Slot::makeValueID(id)); }
-					),
-					", "
-				)
-			);
-			m_out << fmt::format("{:>{}}", tailSetStr, m_targetTailSize * slotColumnWidth);
-		}
+			std::size_t tailWidth = 0;
+			for (std::size_t i = 0; i < m_targetTailSize; ++i)
+				tailWidth += _columnWidths[i];
+			m_out << fmt::format("{:>{}}", m_tailSetStr, tailWidth);
 
-		// Args separator
-		if (!m_targetArgs.empty() && m_targetTailSize > 0)
-			m_out << " |";
+			// Args separator
+			if (!m_targetArgs.empty())
+				m_out << " |";
+		}
+		else if (m_targetTailSize == 0)
+			emitTailAnnotationColumn(m_tailSetStr, ' ', '|');
 
 		// Print args region
-		for (auto const& slot: m_targetArgs)
+		for (std::size_t i = 0; i < m_targetArgs.size(); ++i)
 		{
+			auto const& slot = m_targetArgs[i];
 			std::string slotStr = slot.isJunk() ? std::string(1, junkSymbol) : slotToString(slot);
-			m_out << fmt::format("{:>{}}", slotStr, slotColumnWidth);
+			m_out << fmt::format("{:>{}}", slotStr, _columnWidths[m_targetTailSize + i]);
 		}
 
 		// Excess separator
@@ -399,7 +511,10 @@ Where <slot> is one of:
   lit<N>  - literal
   JUNK    - junk slot
 
-Lines starting with // are comments. Comments at the end of lines are supported, too.)";
+Lines starting with // are comments. Comments at the end of lines are supported, too.
+The targetStackTailSet defaults to empty.
+The targetStackSize defaults to the size of targetStackTop if targetStackTailSet is empty, otherwise it must be
+explicitly provided.)";
 		util::AnsiColorized out(_stream, _formatted, {util::formatting::BOLD, util::formatting::RED});
 		out	<< _linePrefix << fmt::format("Error parsing source. Expected format:") << '\n';
 
@@ -417,28 +532,88 @@ Lines starting with // are comments. Comments at the end of lines are supported,
 
 	auto stackData = *testConfig.initial;
 	std::ostringstream oss;
+	StackShufflerResult shuffleResult;
+	SpilledVariables spillSet = testConfig.initialSpilledSet;
+
+	// First, when spilling is allowed, run the shuffler repeatedly without recording to determine
+	// the final spill set. Each iteration starts from the initial stack and adds the culprit of a
+	// recoverable StackTooDeep to the spill set.
+	if (testConfig.allowSpilling)
+		while (true)
+		{
+			auto scratch = *testConfig.initial;
+			TestStack stack(scratch, {});
+			auto const result = StackShuffler<StackManipulationCallbacks>::shuffle(
+				stack,
+				*testConfig.targetStackTop,
+				testConfig.targetStackTailSet,
+				*testConfig.targetStackSize,
+				&spillSet
+			);
+			if (
+				result.status != StackShufflerResult::Status::StackTooDeep
+			)
+				break;
+			spillSet.spill(result.culprit.valueID());
+		}
+
+	// Final shuffle with the (possibly pre-populated) spill set, recording the trace.
 	{
-		TraceRecorder trace(oss, *testConfig.targetStackTop, *testConfig.targetStackTailSet, *testConfig.targetStackSize);
+		TraceRecorder trace(oss, *testConfig.targetStackTop, testConfig.targetStackTailSet, *testConfig.targetStackSize, spillSet);
 		trace.record("(initial)", *testConfig.initial);
-		TestStack stack(stackData, {.hook = [&](std::string const& op){ trace.record(op, stackData); }});
-		StackShuffler<StackManipulationCallbacks>::shuffle(
+		TestStack stack(stackData, {.hook = [&](std::string const& op)
+		{
+			trace.record(op, stackData);
+		}});
+		shuffleResult = StackShuffler<StackManipulationCallbacks>::shuffle(
 			stack,
 			*testConfig.targetStackTop,
-			*testConfig.targetStackTailSet,
-			*testConfig.targetStackSize
+			testConfig.targetStackTailSet,
+			*testConfig.targetStackSize,
+			&spillSet
 		);
+		if (shuffleResult.status == StackShufflerResult::Status::MaxIterationsReached)
+			trace.truncate(30);
 	}
+
+	switch (shuffleResult.status)
+	{
+	case StackShufflerResult::Status::Admissible:
+		oss << "Status: Admissible\n";
+		break;
+	case StackShufflerResult::Status::StackTooDeep:
+		oss << fmt::format("Status: StackTooDeep (culprit: {})\n", slotToString(shuffleResult.culprit));
+		break;
+	case StackShufflerResult::Status::MaxIterationsReached:
+		oss << "Status: MaxIterationsReached\n";
+		break;
+	case StackShufflerResult::Status::Continue:
+		yulAssert(false, "Unexpected Continue status from shuffle()");
+	}
+	if (testConfig.allowSpilling)
+		oss << fmt::format(
+			"Spilled: {{{}}}\n",
+			fmt::join(
+				spillSet.spilledValues() | ranges::views::transform(
+					[](auto const& id) { return slotToString(StackSlot::makeValueID(id)); }
+				),
+				", "
+			)
+		);
 	// check stack data
+	if (shuffleResult.status == StackShufflerResult::Status::Admissible)
 	{
 		yulAssert(*testConfig.targetStackSize >= testConfig.targetStackTop->size());
 		auto const tailSize = *testConfig.targetStackSize - testConfig.targetStackTop->size();
 		yulAssert(stackData.size() == *testConfig.targetStackSize);
-		for (const auto& valueID: *testConfig.targetStackTailSet | ranges::views::keys)
+		for (const auto& slot: testConfig.targetStackTailSet | ranges::views::keys)
 		{
+			if (slot.isValueID() && spillSet.isSpilled(slot.valueID()))
+				continue;
 			auto const findIt = ranges::find(
 				stackData.begin(),
 				stackData.begin() + static_cast<std::ptrdiff_t>(tailSize),
-				StackSlot::makeValueID(valueID)
+				slot
 			);
 			yulAssert(findIt != ranges::end(stackData));
 		}

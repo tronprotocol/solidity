@@ -26,33 +26,33 @@
 // pair\l\
 // [v0, v1, FunctionCallReturnLabel[1], v2, v3]\l\
 // \l\
-// [JUNK, v1, v2, v3, v2]\l\
+// [JUNK, v1, v3, v2]\l\
 // add\l\
-// [JUNK, v1, v2, v4]\l\
+// [JUNK, v1, v4]\l\
 // \l\
-// [JUNK, v1, JUNK, v4, v1]\l\
+// [JUNK, v4, v1]\l\
 // sstore\l\
-// [JUNK, v1, JUNK]\l\
+// [JUNK]\l\
 // \l\
-// OUT: [JUNK, v1, JUNK]\l\
+// OUT: [JUNK]\l\
 // "];
 // Block0_0Exit [label="MainExit"];
 // Block0_0 -> Block0_0Exit;
 // FunctionEntry_pair_0 [label="function pair:
-//  x, y := pair(v0)"];
+//  [2 returns] := pair(v0)"];
 // FunctionEntry_pair_0 -> Block1_0;
 // Block1_0 [label="\
-// IN: [v0]\l\
+// IN: [ReturnLabel[1], v0]\l\
 // \l\
-// [v0, lit1, v0]\l\
+// [ReturnLabel[1], v0, lit1, v0]\l\
 // add\l\
-// [v0, v1]\l\
+// [ReturnLabel[1], v0, v1]\l\
 // \l\
-// [v1, lit2, v0]\l\
+// [ReturnLabel[1], v1, lit2, v0]\l\
 // add\l\
-// [v1, v2]\l\
+// [ReturnLabel[1], v1, v2]\l\
 // \l\
-// OUT: [v1, v2]\l\
+// OUT: [v1, v2, ReturnLabel[1]]\l\
 // "];
 // Block1_0Exit [label="FunctionReturn[v1, v2]"];
 // Block1_0 -> Block1_0Exit;

@@ -21,13 +21,11 @@
 #include <libsolutil/Numeric.h>
 #include <libsolutil/Visitor.h>
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wtautological-compare"
+#include <range/v3/view/transform.hpp>
+
 #include <fmt/ranges.h>
-#pragma GCC diagnostic pop
 
 #include <deque>
-#include <set>
 
 using namespace solidity;
 using namespace solidity::util;
@@ -117,24 +115,6 @@ void DotExporterBase::writeBlock(std::ostream& _out, SSACFG::BlockId const _id)
 			_out << formatEdge(_id, _conditionalJump.zero, "0");
 			_out << formatEdge(_id, _conditionalJump.nonZero, "1");
 		},
-		[&](SSACFG::BasicBlock::JumpTable const& jt)
-		{
-			_out << fmt::format("{} -> {}Exit;\n", formatBlockHandle(_id), formatBlockHandle(_id));
-			std::string options;
-			for (auto const& jumpCase: jt.cases)
-			{
-				if (!options.empty())
-					options += " | ";
-				options += fmt::format("<{0}> {0}", formatNumber(jumpCase.first));
-			}
-			if (!options.empty())
-				options += " | ";
-			options += "<default> default";
-			_out << fmt::format("{}Exit [label=\"{{ JT | {{ {} }} }}\" shape=Mrecord];\n", formatBlockHandle(_id), options);
-			for (auto const& jumpCase: jt.cases)
-				_out << formatEdge(_id, jumpCase.second, formatNumber(jumpCase.first));
-			_out << formatEdge(_id, jt.defaultCase, "default");
-		},
 		[&](SSACFG::BasicBlock::FunctionReturn const& fr)
 		{
 			auto const valueToString = [&](SSACFG::ValueId const& valueId) { return valueId.str(m_cfg); };
@@ -191,28 +171,27 @@ std::string DotExporterBase::exportBlocks(SSACFG::BlockId _entry, bool _wrapInDi
 	return out.str();
 }
 
-std::string DotExporterBase::exportFunction(Scope::Function const& _function, bool _wrapInDigraph)
+std::string DotExporterBase::exportFunction(SSACFG const& _function, bool _wrapInDigraph)
 {
 	std::ostringstream out;
 	if (_wrapInDigraph)
 		out << fmt::format("digraph SSACFG {{\nnodesep=0.7;\ngraph[fontname=\"DejaVu Sans\", rankdir={}]\nnode[shape=box,fontname=\"DejaVu Sans\"];\n\n", m_rankDir);
 
-	static auto constexpr returnsTransform = [](auto const& functionReturnValue) { return escapeLabel(functionReturnValue.get().name.str()); };
-	static auto constexpr argsTransform = [](auto const& arg) { return fmt::format("v{}", std::get<1>(arg).value()); };
-	auto const entryHandle = fmt::format("FunctionEntry_{}_{}", escapeId(_function.name.str()), m_cfg.entry.value);
-	if (!m_cfg.returns.empty())
-		out << fmt::format("{} [label=\"function {}:\n {} := {}({})\"];\n",
-			entryHandle, escapeLabel(_function.name.str()),
-			fmt::join(m_cfg.returns | ranges::views::transform(returnsTransform), ", "),
-			escapeLabel(_function.name.str()),
-			fmt::join(m_cfg.arguments | ranges::views::transform(argsTransform), ", "));
+	static auto constexpr argsTransform = [](auto const& arg) { return fmt::format("v{}", arg.value()); };
+	auto const entryHandle = fmt::format("FunctionEntry_{}_{}", escapeId(_function.name), _function.entry.value);
+	if (_function.numReturns > 0)
+		out << fmt::format("{} [label=\"function {}:\n [{} returns] := {}({})\"];\n",
+			entryHandle, escapeLabel(_function.name),
+			_function.numReturns,
+			escapeLabel(_function.name),
+			fmt::join(_function.arguments | ranges::views::transform(argsTransform), ", "));
 	else
 		out << fmt::format("{} [label=\"function {}:\n {}({})\"];\n",
-			entryHandle, escapeLabel(_function.name.str()),
-			escapeLabel(_function.name.str()),
-			fmt::join(m_cfg.arguments | ranges::views::transform(argsTransform), ", "));
-	out << fmt::format("{} -> {};\n", entryHandle, formatBlockHandle(m_cfg.entry));
-	traverse(out, m_cfg.entry);
+			entryHandle, escapeLabel(_function.name),
+			escapeLabel(_function.name),
+			fmt::join(_function.arguments | ranges::views::transform(argsTransform), ", "));
+	out << fmt::format("{} -> {};\n", entryHandle, formatBlockHandle(_function.entry));
+	traverse(out, _function.entry);
 
 	if (_wrapInDigraph)
 		out << "}\n";

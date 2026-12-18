@@ -18,6 +18,8 @@
 
 #include <libyul/backends/evm/ssa/Stack.h>
 
+#include <range/v3/view/transform.hpp>
+
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
@@ -37,7 +39,7 @@ std::string slotToString(StackSlot const& _slot)
 	case StackSlot::Kind::FunctionReturnLabel:
 		return fmt::format("ReturnLabel[{}]", _slot.functionReturnLabel());
 	}
-	util::unreachable();
+	solidity::util::unreachable();
 }
 
 std::string stackToString(StackData const& _stackData)

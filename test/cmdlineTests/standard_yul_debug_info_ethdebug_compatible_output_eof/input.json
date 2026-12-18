@@ -8,11 +8,12 @@
 		}
 	},
 	"settings": {
+		"experimental": true,
 		"eofVersion": 1,
 		"evmVersion": "osaka",
 		"debug": {"debugInfo": ["ethdebug"]},
 		"outputSelection": {
-			"*": {"*": ["ir", "irOptimized", "evm.bytecode.ethdebug"]}
+			"*": {"*": ["ir", "irOptimized", "evm.bytecode.ethdebug", "ethdebug.resources"]}
 		}
 	}
 }

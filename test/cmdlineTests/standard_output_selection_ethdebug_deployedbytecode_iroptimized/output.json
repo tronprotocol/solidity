@@ -16,7 +16,15 @@ object \"A1_14\" {
             mstore(64, memoryguard(0x80))
             if callvalue()
             {
-                revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+                revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+            }
+            if calltokenid()
+            {
+                revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
+            }
+            if calltokenvalue()
+            {
+                revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
             }
             let _1 := allocate_unbounded()
             codecopy(_1, dataoffset(\"A1_14_deployed\"), datasize(\"A1_14_deployed\"))
@@ -24,7 +32,9 @@ object \"A1_14\" {
         }
         function allocate_unbounded() -> memPtr
         { memPtr := mload(64) }
-        function revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+        function revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+        { revert(0, 0) }
+        function revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
         { revert(0, 0) }
     }
     /// @use-src 0:\"a.sol\"
@@ -46,7 +56,9 @@ object \"A1_14\" {
             { newValue := shr(224, value) }
             function allocate_unbounded() -> memPtr
             { memPtr := mload(64) }
-            function revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+            function revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+            { revert(0, 0) }
+            function revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
             { revert(0, 0) }
             function revert_error_dbdddcbe895c83990c08b3492a0e83918d802a52331272ac6fdb6a7c4aea3b1b()
             { revert(0, 0) }
@@ -76,7 +88,15 @@ object \"A1_14\" {
             {
                 if callvalue()
                 {
-                    revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+                    revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+                }
+                if calltokenid()
+                {
+                    revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
+                }
+                if calltokenvalue()
+                {
+                    revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
                 }
                 let param := abi_decode_tuple_uint256(4, calldatasize())
                 fun_a(param)
@@ -138,7 +158,15 @@ object \"A2_27\" {
             mstore(64, memoryguard(0x80))
             if callvalue()
             {
-                revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+                revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+            }
+            if calltokenid()
+            {
+                revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
+            }
+            if calltokenvalue()
+            {
+                revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
             }
             let _1 := allocate_unbounded()
             codecopy(_1, dataoffset(\"A2_27_deployed\"), datasize(\"A2_27_deployed\"))
@@ -146,7 +174,9 @@ object \"A2_27\" {
         }
         function allocate_unbounded() -> memPtr
         { memPtr := mload(64) }
-        function revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+        function revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+        { revert(0, 0) }
+        function revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
         { revert(0, 0) }
     }
     /// @use-src 0:\"a.sol\"
@@ -168,7 +198,9 @@ object \"A2_27\" {
             { newValue := shr(224, value) }
             function allocate_unbounded() -> memPtr
             { memPtr := mload(64) }
-            function revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+            function revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+            { revert(0, 0) }
+            function revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
             { revert(0, 0) }
             function revert_error_dbdddcbe895c83990c08b3492a0e83918d802a52331272ac6fdb6a7c4aea3b1b()
             { revert(0, 0) }
@@ -198,7 +230,15 @@ object \"A2_27\" {
             {
                 if callvalue()
                 {
-                    revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+                    revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+                }
+                if calltokenid()
+                {
+                    revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
+                }
+                if calltokenvalue()
+                {
+                    revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
                 }
                 let param := abi_decode_tuple_uint256(4, calldatasize())
                 fun_a(param)
@@ -262,7 +302,15 @@ object \"A1_42\" {
             mstore(64, memoryguard(0x80))
             if callvalue()
             {
-                revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+                revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+            }
+            if calltokenid()
+            {
+                revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
+            }
+            if calltokenvalue()
+            {
+                revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
             }
             let _1 := allocate_unbounded()
             codecopy(_1, dataoffset(\"A1_42_deployed\"), datasize(\"A1_42_deployed\"))
@@ -270,7 +318,9 @@ object \"A1_42\" {
         }
         function allocate_unbounded() -> memPtr
         { memPtr := mload(64) }
-        function revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+        function revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+        { revert(0, 0) }
+        function revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
         { revert(0, 0) }
     }
     /// @use-src 1:\"b.sol\"
@@ -292,7 +342,9 @@ object \"A1_42\" {
             { newValue := shr(224, value) }
             function allocate_unbounded() -> memPtr
             { memPtr := mload(64) }
-            function revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+            function revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+            { revert(0, 0) }
+            function revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
             { revert(0, 0) }
             function revert_error_dbdddcbe895c83990c08b3492a0e83918d802a52331272ac6fdb6a7c4aea3b1b()
             { revert(0, 0) }
@@ -322,7 +374,15 @@ object \"A1_42\" {
             {
                 if callvalue()
                 {
-                    revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+                    revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+                }
+                if calltokenid()
+                {
+                    revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
+                }
+                if calltokenvalue()
+                {
+                    revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
                 }
                 let param := abi_decode_tuple_uint256(4, calldatasize())
                 fun_b(param)
@@ -384,7 +444,15 @@ object \"B2_55\" {
             mstore(64, memoryguard(0x80))
             if callvalue()
             {
-                revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+                revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+            }
+            if calltokenid()
+            {
+                revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
+            }
+            if calltokenvalue()
+            {
+                revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
             }
             let _1 := allocate_unbounded()
             codecopy(_1, dataoffset(\"B2_55_deployed\"), datasize(\"B2_55_deployed\"))
@@ -392,7 +460,9 @@ object \"B2_55\" {
         }
         function allocate_unbounded() -> memPtr
         { memPtr := mload(64) }
-        function revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+        function revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+        { revert(0, 0) }
+        function revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
         { revert(0, 0) }
     }
     /// @use-src 1:\"b.sol\"
@@ -414,7 +484,9 @@ object \"B2_55\" {
             { newValue := shr(224, value) }
             function allocate_unbounded() -> memPtr
             { memPtr := mload(64) }
-            function revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+            function revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+            { revert(0, 0) }
+            function revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
             { revert(0, 0) }
             function revert_error_dbdddcbe895c83990c08b3492a0e83918d802a52331272ac6fdb6a7c4aea3b1b()
             { revert(0, 0) }
@@ -444,7 +516,15 @@ object \"B2_55\" {
             {
                 if callvalue()
                 {
-                    revert_error_ca66f745a3ce8ff40e2ccaf1ad45db7774001b90d25810abd9040049be7bf4bb()
+                    revert_error_8061d93638ee074115f764ac3d48f9e554bb1b90dfef10edac8a99bf7cd9567b()
+                }
+                if calltokenid()
+                {
+                    revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
+                }
+                if calltokenvalue()
+                {
+                    revert_error_9a62d7e684059bba6a84639281e9dae3baecf10b1b86b3ab661f6dcc72bcade3()
                 }
                 let param := abi_decode_tuple_uint256(4, calldatasize())
                 fun_b(param)

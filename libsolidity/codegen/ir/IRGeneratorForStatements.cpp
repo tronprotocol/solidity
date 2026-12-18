@@ -31,6 +31,7 @@
 #include <libsolidity/codegen/ReturnInfo.h>
 #include <libsolidity/ast/TypeProvider.h>
 #include <libsolidity/ast/ASTUtils.h>
+#include <libsolidity/analysis/ConstantEvaluator.h>
 
 #include <libevmasm/GasMeter.h>
 
@@ -1157,10 +1158,7 @@ void IRGeneratorForStatements::endVisit(FunctionCall const& _functionCall)
 		solAssert(arguments.size() > 0, "Expected at least one parameter for require/assert");
 		solAssert(arguments.size() <= 2, "Expected no more than two parameters for require/assert");
 
-		Type const* messageArgumentType =
-			arguments.size() > 1 && m_context.revertStrings() != RevertStrings::Strip ?
-			arguments[1]->annotation().type :
-			nullptr;
+		Type const* messageArgumentType = arguments.size() == 2 ? arguments[1]->annotation().type : nullptr;
 
 		auto const* magicType = dynamic_cast<MagicType const*>(messageArgumentType);
 		if (magicType && magicType->kind() == MagicType::Kind::Error)
@@ -1174,6 +1172,9 @@ void IRGeneratorForStatements::endVisit(FunctionCall const& _functionCall)
 		}
 		else
 		{
+			// This option only removes strings, not custom errors
+			if (m_context.revertStrings() == RevertStrings::Strip)
+				messageArgumentType = nullptr;
 			ASTPointer<Expression const> stringArgumentExpression = messageArgumentType ? arguments[1] : nullptr;
 			std::string requireOrAssertFunction = m_utils.requireOrAssertFunction(
 				functionType->kind() == FunctionType::Kind::Assert,
@@ -1421,6 +1422,36 @@ void IRGeneratorForStatements::endVisit(FunctionCall const& _functionCall)
 				", " <<
 				(arrayLengthFunction + "(" + array.commaSeparatedList() +")") <<
 				")\n";
+		}
+		break;
+	}
+	case FunctionType::Kind::ERC7201:
+	{
+		solAssert(arguments.size() == 1);
+		Type const* argType = arguments.front()->annotation().type;
+		solAssert(argType);
+		if (dynamic_cast<StringLiteralType const*>(argType))
+		{
+			std::optional<u256> slot = erc7201CompileTimeValue(_functionCall);
+			solAssert(slot.has_value());
+			define(_functionCall) << formatNumber(*slot) << "\n";
+		}
+		else
+		{
+			Whiskers templ(R"(
+				<erc7201Builtin>(<arrayDataArea>(<namespaceID>), <arrayLength>(<namespaceID>))
+			)");
+
+			IRVariable stringArg = convert(*arguments[0], *TypeProvider::stringMemory());
+			solAssert(stringArg.stackSlots().size() == 1);
+			std::string namespaceID = stringArg.stackSlots().front();
+
+			templ("arrayDataArea", m_utils.arrayDataAreaFunction(*TypeProvider::stringMemory()));
+			templ("arrayLength", m_utils.arrayLengthFunction(*TypeProvider::stringMemory()));
+			templ("namespaceID", namespaceID);
+			templ("erc7201Builtin", m_utils.erc7201());
+
+			define(_functionCall) << templ.render();
 		}
 		break;
 	}

@@ -222,7 +222,7 @@ open("$stdout_path", "w").write(json)
 EOF
         # Only do this to files that actually contain ethdebug output, because jq will reformat
         # the whole file and its formatting differs from `solc --pretty-json`
-        if jq 'has("ethdebug")' "$stdout_path" --exit-status > /dev/null; then
+        if jq '[.. | objects | has("ethdebug")] | any' "$stdout_path" --exit-status > /dev/null; then
             local temporary_file
             temporary_file=$(mktemp -t cmdline-ethdebug-XXXXXX.tmp)
             if [[ -e strip-ethdebug ]]; then
@@ -231,7 +231,9 @@ EOF
                 ' "$stdout_path" > "$temporary_file"
             else
                 jq --indent 4 '
-                    if .ethdebug.compilation.compiler.version? != null then
+                    if .ethdebug.resources.compilation.compiler.version? != null then
+                        .ethdebug.resources.compilation.compiler.version = "<VERSION REMOVED>"
+                    elif .ethdebug.compilation.compiler.version? != null then
                         .ethdebug.compilation.compiler.version = "<VERSION REMOVED>"
                     else
                         .
@@ -252,7 +254,7 @@ EOF
         # shellcheck disable=SC2016
         sed -i.bak -E -e 's/([0-9a-f]{34}\$__)[0-9a-f]+(__\$[0-9a-f]{17})/\1<BYTECODE REMOVED>\2/g' "$stdout_path"
         # Remove metadata in assembly output (see below about the magic numbers)
-        sed -i.bak -E -e 's/"[0-9a-f]+64697066735822[0-9a-f]+64736f6c63[0-9a-f]+/"<BYTECODE REMOVED>/g' "$stdout_path"
+        sed -i.bak -E -e 's/"[0-9a-f]+64(69706673|74726f6e)5822[0-9a-f]+64736f6c63[0-9a-f]+/"<BYTECODE REMOVED>/g' "$stdout_path"
 
         # Replace escaped newlines by actual newlines for readability
         # shellcheck disable=SC1003
@@ -278,8 +280,9 @@ EOF
         # use metadata markers for detection to have some confidence that it's actually bytecode
         # and not some random word.
         # 64697066735822 = hex encoding of 0x64 'i' 'p' 'f' 's' 0x58 0x22
+        # 6474726f6e5822 = hex encoding of 0x64 't' 'r' 'o' 'n' 0x58 0x22
         # 64736f6c63     = hex encoding of 0x64 's' 'o' 'l' 'c'
-        sed -i.bak -E -e 's/[0-9a-f]*64697066735822[0-9a-f]+64736f6c63[0-9a-f]+/<BYTECODE REMOVED>/g' "$stdout_path"
+        sed -i.bak -E -e 's/[0-9a-f]*64(69706673|74726f6e)5822[0-9a-f]+64736f6c63[0-9a-f]+/<BYTECODE REMOVED>/g' "$stdout_path"
         # shellcheck disable=SC2016
         sed -i.bak -E -e 's/([0-9a-f]{17}\$__)[0-9a-f]+(__\$[0-9a-f]{17})/\1<BYTECODE REMOVED>\2/g' "$stdout_path"
         # shellcheck disable=SC2016

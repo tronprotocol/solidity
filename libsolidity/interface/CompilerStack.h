@@ -160,6 +160,11 @@ public:
 			return bytecode;
 		}
 
+		bool needsFullCompilation() const
+		{
+			return irCodegen || irOptimization || bytecode;
+		}
+
 		PipelineConfig operator|(PipelineConfig const& _other) const
 		{
 			return {
@@ -222,6 +227,13 @@ public:
 	/// Sets the pipeline to go through the Yul IR or not.
 	/// Must be set before parsing.
 	void setViaIR(bool _viaIR);
+
+	/// Sets the pipeline to use the SSA CFG code generator instead of OptimizedEVMCodeTransform.
+	/// Must be set before compilation.
+	void setViaSSACFG(bool _viaSSACFG);
+
+	/// Sets the experimental toggle to allow usage of experimental features.
+	void setExperimental(bool _experimental);
 
 	/// Set the EVM version used before running compile.
 	/// When called without an argument it will revert to the default version.
@@ -402,6 +414,9 @@ public:
 	/// @returns a JSON representing the top-level ethdebug data (types, etc.).
 	/// Prerequisite: Successful call to parse or compile.
 	Json ethdebug() const override;
+
+	/// @returns a JSON representing the ethdebug compilation data (compiler name and version).
+	Json ethdebugCompilation() const override;
 
 	/// @returns the Contract Metadata matching the pipeline selected using the viaIR setting.
 	std::string const& metadata(std::string const& _contractName) const { return metadata(contract(_contractName)); }
@@ -607,6 +622,8 @@ private:
 	RevertStrings m_revertStrings = RevertStrings::Default;
 	State m_stopAfter = State::CompilationSuccessful;
 	bool m_viaIR = false;
+	bool m_viaSSACFG = false;
+	bool m_experimental = false;
 	langutil::EVMVersion m_evmVersion;
 	std::optional<uint8_t> m_eofVersion;
 	ModelCheckerSettings m_modelCheckerSettings;

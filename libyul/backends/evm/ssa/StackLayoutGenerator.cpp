@@ -23,9 +23,11 @@
 #include <libyul/backends/evm/ssa/StackShuffler.h>
 #include <libyul/backends/evm/ssa/StackUtils.h>
 
+#include <libsolutil/Visitor.h>
+
 #include <range/v3/algorithm/count.hpp>
-#include <range/v3/algorithm/min_element.hpp>
 #include <range/v3/algorithm/replace.hpp>
+#include <range/v3/view/transform.hpp>
 #include <range/v3/to_container.hpp>
 
 #include <boost/container/flat_map.hpp>
@@ -63,7 +65,7 @@ void handlePhiFunctions(StackData& _stackData, PhiInverse const& _phiInverse, Li
 	}
 }
 
-using StackType = Stack<CountingInstructionsCallbacks>;
+using StackType = Stack<>;
 
 void declareJunk(StackType& _stack, LivenessAnalysis::LivenessData const& _live)
 {
@@ -77,16 +79,27 @@ void declareJunk(StackType& _stack, LivenessAnalysis::LivenessData const& _live)
 
 }
 
-SSACFGStackLayout StackLayoutGenerator::generate(LivenessAnalysis const& _liveness, CallSites const& _callSites)
+SSACFGStackLayout StackLayoutGenerator::generate(
+	LivenessAnalysis const& _liveness,
+	CallSites const& _callSites,
+	ControlFlowGraphs::FunctionGraphID const _graphID
+)
 {
-	return StackLayoutGenerator(_liveness, _callSites).m_resultLayout;
+	return StackLayoutGenerator(_liveness, _callSites, _graphID).m_resultLayout;
 }
 
-StackLayoutGenerator::StackLayoutGenerator(LivenessAnalysis const& _liveness, CallSites const& _callSites):
+StackLayoutGenerator::StackLayoutGenerator(
+	LivenessAnalysis const& _liveness,
+	CallSites const& _callSites,
+	ControlFlowGraphs::FunctionGraphID const _graphID
+):
 	m_cfg(_liveness.cfg()),
 	m_liveness(_liveness),
 	m_callSites(_callSites),
+	m_graphID(_graphID),
+	m_hasFunctionReturnLabel(!_liveness.cfg().isMainGraph() && _liveness.cfg().canContinue),
 	m_junkAdmittingBlocksFinder(std::make_unique<JunkAdmittingBlocksFinder>(_liveness.cfg(), _liveness.topologicalSort())),
+	m_inputStackProposalsPerBlock(m_cfg.numBlocks()),
 	m_resultLayout(m_cfg.numBlocks())
 {
 	// traverse the cfg layer-wise using Kahn's algorithm:
@@ -131,78 +144,71 @@ void StackLayoutGenerator::defineStackIn(SSACFG::BlockId const& _blockId)
 
 	if (_blockId == m_cfg.entry)
 	{
-		if (m_cfg.function)
-			blockLayout.stackIn =
-				m_cfg.arguments |
-				ranges::views::reverse |
-				ranges::views::transform([](auto&& _variableAndValueId) -> Slot { return Slot::makeValueID(std::get<1>(_variableAndValueId)); }) |
-				ranges::to<std::vector>;
+		if (!m_cfg.isMainGraph())
+		{
+			blockLayout.stackIn.reserve(m_cfg.arguments.size() + (m_hasFunctionReturnLabel ? 1u : 0u));
+			if (m_hasFunctionReturnLabel)
+				blockLayout.stackIn.push_back(Slot::makeFunctionReturnLabel(m_graphID));
+			for (auto const& valueID: m_cfg.arguments | ranges::views::reverse)
+				blockLayout.stackIn.push_back(Slot::makeValueID(valueID));
+		}
 		m_resultLayout[_blockId] = blockLayout;
 		return;
 	}
 
 	auto const& block = m_cfg.block(_blockId);
+	auto const& liveIn = m_liveness.liveIn(_blockId);
 
-	std::vector<std::pair<SSACFG::BlockId, StackData const*>> parentExits;
-	for (auto const& entry: block.entries)
-		if (m_resultLayout[entry])
-			parentExits.emplace_back(entry, &m_resultLayout[entry]->stackOut);
-
-	yulAssert(!parentExits.empty(), fmt::format("None of the parents of block {} were generated", _blockId));
+	auto const& stackInProposals = m_inputStackProposalsPerBlock[_blockId.value];
+	yulAssert(!stackInProposals.empty(), fmt::format("None of the parents of block {} were generated", _blockId));
 
 	if (block.entries.size() == 1)
 	{
 		// pass through
-		yulAssert(parentExits.size() == 1);
-		blockLayout.stackIn = *parentExits[0].second;
-
-		if (!block.phis.empty())
-			handlePhiFunctions(blockLayout.stackIn, PhiInverse(m_cfg, parentExits[0].first, _blockId), m_liveness.liveIn(_blockId));
+		yulAssert(stackInProposals.size() == 1);
+		blockLayout.stackIn = stackInProposals[0].second;
+		handlePhiFunctions(blockLayout.stackIn, PhiInverse(m_cfg, stackInProposals[0].first, _blockId), liveIn);
+		StackType stack(blockLayout.stackIn, {});
+		declareJunk(stack, liveIn);
 	}
 	else
 	{
-		// we have more than one entry and need to unify or at the very least apply phi fct.
-		auto const& liveIn = m_liveness.liveIn(_blockId);
-		std::vector cumulativeCosts(parentExits.size(), std::numeric_limits<std::size_t>::max());
-		for (std::size_t i = 0; i < parentExits.size(); ++i)
+		// Pre-compute each parent's proposal
+		std::vector<StackData> proposals(stackInProposals.size());
+		for (std::size_t i = 0; i < stackInProposals.size(); ++i)
 		{
-			if (!parentExits[i].second)
-				continue;
-			std::size_t cumulativeCost = 0;
-			auto referenceStackIn = *parentExits[i].second;
+			proposals[i] = stackInProposals[i].second;
+			handlePhiFunctions(proposals[i], PhiInverse(m_cfg, stackInProposals[i].first, _blockId), liveIn);
 			{
-				StackType stack(referenceStackIn, {});
+				StackType stack(proposals[i], {});
 				declareJunk(stack, liveIn);
 			}
-			handlePhiFunctions(referenceStackIn, PhiInverse(m_cfg, parentExits[i].first, _blockId), liveIn);
-			for (std::size_t j = 0; j < parentExits.size(); ++j)
+		}
+		std::vector cumulativeCosts(stackInProposals.size(), std::numeric_limits<std::size_t>::max());
+		for (std::size_t i = 0; i < stackInProposals.size(); ++i)
+		{
+			std::size_t cumulativeCost = 0;
+			for (std::size_t j = 0; j < stackInProposals.size(); ++j)
 			{
-				if (j != i)
-				{
-					if (parentExits[j].second != nullptr)
-					{
-						auto otherStackIn = *parentExits[j].second;
-						StackType stack(otherStackIn, {});
-						StackShuffler<StackType::Callbacks>::shuffle(
-							stack,
-							stackPreImage(referenceStackIn, PhiInverse(m_cfg, parentExits[j].first, _blockId)),
-							{},
-							referenceStackIn.size()
-						);
-						cumulativeCost += stack.callbacks().numOps;
-					}
-				}
+				auto proposalCopy = proposals[j];
+				Stack<GasAccumulatingCallbacks> stack(proposalCopy, {.cfg = m_cfg});
+				auto const shuffleResult = StackShuffler<GasAccumulatingCallbacks>::shuffle(
+					stack,
+					proposals[i],
+					{},
+					proposals[i].size()
+				);
+				yulAssert(shuffleResult.status == StackShufflerResult::Status::Admissible);
+				cumulativeCost += stack.callbacks().opGas;
 			}
 			cumulativeCosts[i] = cumulativeCost;
 		}
-		auto const argMin = static_cast<std::size_t>(
-			std::distance(cumulativeCosts.begin(), ranges::min_element(cumulativeCosts))
-		);
-		yulAssert(parentExits[argMin].second);
-		blockLayout.stackIn = *parentExits[argMin].second;
-		StackType stack(blockLayout.stackIn, {});
-		declareJunk(stack, liveIn);
-		handlePhiFunctions(blockLayout.stackIn, PhiInverse(m_cfg, parentExits[argMin].first, _blockId), liveIn);
+		// Pick the proposal with the lowest cost; break ties by preferring smaller stacks
+		std::size_t best = 0;
+		for (std::size_t i = 1; i < stackInProposals.size(); ++i)
+			if (std::make_pair(cumulativeCosts[i], proposals[i].size()) < std::make_pair(cumulativeCosts[best], proposals[best].size()))
+				best = i;
+		blockLayout.stackIn = std::move(proposals[best]);
 	}
 	m_resultLayout[_blockId] = blockLayout;
 }
@@ -223,7 +229,7 @@ void StackLayoutGenerator::visitBlock(SSACFG::BlockId const& _blockId)
 	blockLayout.operationIn.reserve(block.operations.size());
 	for (std::size_t operationIndex = 0; operationIndex < block.operations.size(); ++operationIndex)
 	{
-		SSACFG::Operation const& operation = block.operations[operationIndex];
+		SSACFG::Operation const& operation = m_cfg.operation(block.operations[operationIndex]);
 		LivenessAnalysis::LivenessData opLiveOut = operationsLiveOut[operationIndex];
 		auto opLiveOutWithoutOutputs = opLiveOut;
 		for (auto const& output: operation.outputs)
@@ -233,7 +239,7 @@ void StackLayoutGenerator::visitBlock(SSACFG::BlockId const& _blockId)
 		if (auto const* call = std::get_if<SSACFG::Call>(&operation.kind))
 			if (call->canContinue)
 			{
-				auto const callSiteID = m_callSites.callSiteID(&call->call.get());
+				auto const callSiteID = m_callSites.callSiteID(block.operations[operationIndex]);
 				yulAssert(callSiteID.has_value());
 				requiredStackTop.emplace_back(Slot::makeFunctionCallReturnLabel(*callSiteID));
 			}
@@ -247,65 +253,92 @@ void StackLayoutGenerator::visitBlock(SSACFG::BlockId const& _blockId)
 			)
 				stack.declareJunk(depth);
 
-		std::size_t const targetSize = findOptimalTargetSize(stack.data(), requiredStackTop, opLiveOutWithoutOutputs, junkCanBeAdded);
-		StackShuffler<StackType::Callbacks>::shuffle(
-			stack,
+		StackSlotLiveness const opLiveOutSlots = toStackSlotLiveness(opLiveOutWithoutOutputs);
+		std::size_t const targetSize = findOptimalTargetSize(
+			stack.data(),
 			requiredStackTop,
-			opLiveOutWithoutOutputs,
-			targetSize
+			opLiveOutSlots,
+			junkCanBeAdded,
+			m_hasFunctionReturnLabel
 		);
+		{
+			auto const shuffleResult = StackShuffler<StackType::Callbacks>::shuffle(
+				stack,
+				requiredStackTop,
+				opLiveOutSlots,
+				targetSize
+			);
+			yulAssert(shuffleResult.status == StackShufflerResult::Status::Admissible);
+		}
 
 		blockLayout.operationIn.push_back(currentStackData);
 		for (std::size_t i = 0; i < requiredStackTop.size(); ++i)
-			stack.pop();
+			stack.pop<false>();
 		for (auto const& val: operation.outputs)
-			stack.push(Slot::makeValueID(val));
+			stack.push<false>(Slot::makeValueID(val));
 	}
 
-	if (auto const* cjump = std::get_if<SSACFG::BasicBlock::ConditionalJump>(&block.exit))
-	{
-		auto const& zeroLiveIn = m_liveness.liveIn(cjump->zero);
-		auto const& blockLiveOut = m_liveness.liveOut(_blockId);
+	std::visit(
+		solidity::util::GenericVisitor{
+			[&](SSACFG::BasicBlock::ConditionalJump const& _cJump) {
+				auto const& blockLiveOut = m_liveness.liveOut(_blockId);
 
-		// check if we have to do anything (dup the condition, bring it to the top etc)
-		bool const conditionSlotAlreadyFinal =
-			!blockLiveOut.contains(cjump->condition) &&  // if our live out does not contain the condition (ie we dont have to dup it)
-			!stack.empty() &&   // our stack is not empty
-			stack.top().isValueID() && stack.top().valueID() == cjump->condition;  // and the condition is already on top
-		if (!conditionSlotAlreadyFinal)
-		{
-			auto const condition = Slot::makeValueID(cjump->condition);
-			auto const targetSize = findOptimalTargetSize(stack.data(), {condition}, blockLiveOut, false);
-			StackShuffler<StackType::Callbacks>::shuffle(
-				stack, {condition}, blockLiveOut, targetSize
-			);
-		}
+				// check if we have to do anything (dup the condition, bring it to the top etc)
+				bool const conditionSlotAlreadyFinal =
+					!blockLiveOut.contains(_cJump.condition) &&  // if our live out does not contain the condition (ie we dont have to dup it)
+					!stack.empty() &&   // our stack is not empty
+					stack.top().isValueID() && stack.top().valueID() == _cJump.condition;  // and the condition is already on top
+				if (!conditionSlotAlreadyFinal)
+				{
+					auto const condition = Slot::makeValueID(_cJump.condition);
+					StackSlotLiveness const blockLiveOutSlots = toStackSlotLiveness(blockLiveOut);
+					auto const targetSize = findOptimalTargetSize(
+						stack.data(),
+						{condition},
+						blockLiveOutSlots,
+						false,
+						m_hasFunctionReturnLabel
+					);
+					auto const shuffleResult = StackShuffler<StackType::Callbacks>::shuffle(
+						stack, {condition}, blockLiveOutSlots, targetSize
+					);
+					yulAssert(shuffleResult.status == StackShufflerResult::Status::Admissible);
+				}
 
-		yulAssert(!stack.empty() && stack.top().isValueID() && stack.top().valueID() == cjump->condition);
-		yulAssert(m_cfg.block(cjump->nonZero).phis.empty());
+				yulAssert(!stack.empty() && stack.top().isValueID() && stack.top().valueID() == _cJump.condition);
+				yulAssert(m_cfg.block(_cJump.nonZero).phis.empty());
 
-		// define zero and non-zero stack in layouts
-		{
-			std::optional<BlockLayout>& nonZeroLayout = m_resultLayout[cjump->nonZero];
-			yulAssert(!nonZeroLayout, "There should be no way to reach this block other than by going through the parent.");
-			nonZeroLayout = BlockLayout{};
-			nonZeroLayout->stackIn = currentStackData;
-			// Remove condition; consumed by JUMPI
-			nonZeroLayout->stackIn.pop_back();
+				// exitIn = pre-JUMPI state (condition on top) for CodeTransform
+				blockLayout.exitIn = currentStackData;
 
-			if (
-				std::optional<BlockLayout>& zeroLayout = m_resultLayout[cjump->zero];
-				!zeroLayout
-			)
-			{
-				// same as nonzero stack in initially
-				zeroLayout = nonZeroLayout;
-				handlePhiFunctions(zeroLayout->stackIn, PhiInverse(m_cfg, _blockId, cjump->zero), zeroLiveIn);
-				StackType zeroStack(zeroLayout->stackIn, {});
-				declareJunk(zeroStack, zeroLiveIn);
+				// Pop condition from symbolic stack (consumed by JUMPI).
+				// After this, currentStackData reflects the post-JUMPI stack.
+				stack.pop<false>();
+
+				// Define successor stack-in layouts
+				m_inputStackProposalsPerBlock[_cJump.zero.value].emplace_back(_blockId, currentStackData);
+				m_inputStackProposalsPerBlock[_cJump.nonZero.value].emplace_back(_blockId, currentStackData);
+			},
+			[&](SSACFG::BasicBlock::FunctionReturn const& _functionReturn) {
+				yulAssert(m_hasFunctionReturnLabel, "When there is a proper function return, we need to have a label for it");
+				// in case there are return values, let's bring the function return label to the top
+				StackData returnStack = _functionReturn.returnValues | ranges::views::transform(StackSlot::makeValueID) | ranges::to<std::vector>;
+				returnStack.push_back(StackSlot::makeFunctionReturnLabel(m_graphID));
+				auto const shuffleResult = StackShuffler<StackType::Callbacks>::shuffle(stack, returnStack);
+				yulAssert(shuffleResult.status == StackShufflerResult::Status::Admissible);
+				blockLayout.exitIn = currentStackData;
+			},
+			[&](SSACFG::BasicBlock::Jump const& _jump) {
+				blockLayout.exitIn = currentStackData;
+				m_inputStackProposalsPerBlock[_jump.target.value].emplace_back(_blockId, currentStackData);
+			},
+			[&](SSACFG::BasicBlock::MainExit const&) {
+				blockLayout.exitIn = currentStackData;
+			},
+			[&](SSACFG::BasicBlock::Terminated const&) {
+				blockLayout.exitIn = currentStackData;
 			}
-		}
-	}
-
-	blockLayout.stackOut = currentStackData;
+		},
+		block.exit
+	);
 }
