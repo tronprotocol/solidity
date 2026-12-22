@@ -32,6 +32,7 @@
 #include <libevmasm/Assembly.h>
 #include <libevmasm/ConstantOptimiser.h>
 #include <libevmasm/GasMeter.h>
+#include <libevmasm/SemanticInformation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -2250,6 +2251,32 @@ BOOST_AUTO_TEST_CASE(inliner_invalid)
 		items.begin(), items.end(),
 		expectation.begin(), expectation.end()
 	);
+}
+
+BOOST_AUTO_TEST_CASE(tokenbalance_side_effects_and_peephole)
+{
+	BOOST_CHECK(instructionInfo(Instruction::TOKENBALANCE, EVMVersion()).sideEffects);
+	BOOST_CHECK(!SemanticInformation::movable(Instruction::TOKENBALANCE));
+	BOOST_CHECK(!SemanticInformation::movableApartFromEffects(Instruction::TOKENBALANCE));
+	BOOST_CHECK(!SemanticInformation::canBeRemoved(Instruction::TOKENBALANCE));
+	BOOST_CHECK(!SemanticInformation::canBeRemovedIfNoMSize(Instruction::TOKENBALANCE));
+	BOOST_CHECK(SemanticInformation::breaksCSEAnalysisBlock(AssemblyItem(Instruction::TOKENBALANCE), false));
+	BOOST_CHECK(SemanticInformation::breaksCSEAnalysisBlock(AssemblyItem(Instruction::TOKENBALANCE), true));
+	BOOST_CHECK(SemanticInformation::otherState(Instruction::TOKENBALANCE) == SemanticInformation::Read);
+	BOOST_CHECK(SemanticInformation::invalidInPureFunctions(Instruction::TOKENBALANCE));
+	BOOST_CHECK(!SemanticInformation::invalidInViewFunctions(Instruction::TOKENBALANCE));
+
+	AssemblyItems items{
+		u256(0),
+		u256(0),
+		Instruction::TOKENBALANCE,
+		Instruction::POP
+	};
+	PeepholeOptimiser peephole{items, EVMVersion()};
+	BOOST_CHECK(!peephole.optimise());
+	BOOST_CHECK(ranges::any_of(items, [](AssemblyItem const& _item) {
+		return _item.type() == Operation && _item.instruction() == Instruction::TOKENBALANCE;
+	}));
 }
 
 

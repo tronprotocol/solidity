@@ -27,6 +27,8 @@ contract C {
 // SMTEngine: all
 // SMTIgnoreCex: yes
 // ----
+// Warning 8503: (418-431): On TRON, "ripemd160(...)" calls legacy TVM precompile 0x3, which does not compute standard RIPEMD-160. Do not rely on it for standard RIPEMD-160 compatibility.
+// Warning 8503: (448-461): On TRON, "ripemd160(...)" calls legacy TVM precompile 0x3, which does not compute standard RIPEMD-160. Do not rely on it for standard RIPEMD-160 compatibility.
 // Warning 2072: (218-228): Unused local variable.
 // Warning 2072: (245-255): Unused local variable.
 // Warning 2072: (405-415): Unused local variable.
