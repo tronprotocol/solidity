@@ -573,7 +573,8 @@ bool SemanticInformation::movableApartFromEffects(Instruction _instruction)
 	case Instruction::ISCONTRACT:
 	case Instruction::RETURNDATASIZE:
 	case Instruction::BALANCE:
-	case Instruction::TOKENBALANCE:
+	// TOKENBALANCE is intentionally excluded: invalid tokenId triggers a fatal TVM exception
+	// (spending all Energy), so it must not be speculatively hoisted across guards or loops.
 	case Instruction::NATIVEFREEZEEXPIRETIME:
 	case Instruction::SELFBALANCE:
 	case Instruction::SLOAD:

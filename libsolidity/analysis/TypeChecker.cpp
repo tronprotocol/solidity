@@ -2037,6 +2037,14 @@ void TypeChecker::typeCheckFunctionCall(
 			"This TRON builtin requires a Byzantium-compatible VM."
 		);
 
+	if (_functionType->kind() == FunctionType::Kind::RIPEMD160)
+		m_errorReporter.warning(
+			8503_error,
+			_functionCall.location(),
+			"On TRON, \"ripemd160(...)\" calls legacy TVM precompile 0x3, which does not compute standard RIPEMD-160. "
+			"Do not rely on it for standard RIPEMD-160 compatibility."
+		);
+
 	// Perform standard function call type checking
 	typeCheckFunctionGeneralChecks(_functionCall, _functionType);
 }

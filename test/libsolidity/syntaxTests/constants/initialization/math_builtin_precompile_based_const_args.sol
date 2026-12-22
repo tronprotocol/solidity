@@ -14,3 +14,8 @@ contract A {
     bytes20 constant ripemd = ripemd160(hex"ffff");
     bytes20 constant ripemdConstArg = ripemd160(data);
 }
+// ----
+// Warning 8503: (266-286): On TRON, "ripemd160(...)" calls legacy TVM precompile 0x3, which does not compute standard RIPEMD-160. Do not rely on it for standard RIPEMD-160 compatibility.
+// Warning 8503: (328-343): On TRON, "ripemd160(...)" calls legacy TVM precompile 0x3, which does not compute standard RIPEMD-160. Do not rely on it for standard RIPEMD-160 compatibility.
+// Warning 8503: (561-581): On TRON, "ripemd160(...)" calls legacy TVM precompile 0x3, which does not compute standard RIPEMD-160. Do not rely on it for standard RIPEMD-160 compatibility.
+// Warning 8503: (621-636): On TRON, "ripemd160(...)" calls legacy TVM precompile 0x3, which does not compute standard RIPEMD-160. Do not rely on it for standard RIPEMD-160 compatibility.

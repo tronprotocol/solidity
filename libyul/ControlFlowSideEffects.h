@@ -51,6 +51,9 @@ struct ControlFlowSideEffects
 	static ControlFlowSideEffects fromInstruction(evmasm::Instruction _instruction)
 	{
 		ControlFlowSideEffects controlFlowSideEffects;
+		// On TVM, TOKENBALANCE can abort execution on invalid tokenId while continuing normally otherwise.
+		if (_instruction == evmasm::Instruction::TOKENBALANCE)
+			controlFlowSideEffects.canRevert = true;
 		if (evmasm::SemanticInformation::terminatesControlFlow(_instruction))
 		{
 			controlFlowSideEffects.canContinue = false;

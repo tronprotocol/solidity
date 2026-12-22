@@ -6,5 +6,6 @@ contract A {
 }
 // ----
 // TypeError 8349: (68-80): Initial value for constant variable has to be compile-time constant.
+// Warning 8503: (112-127): On TRON, "ripemd160(...)" calls legacy TVM precompile 0x3, which does not compute standard RIPEMD-160. Do not rely on it for standard RIPEMD-160 compatibility.
 // TypeError 8349: (112-127): Initial value for constant variable has to be compile-time constant.
 // TypeError 8349: (157-210): Initial value for constant variable has to be compile-time constant.

@@ -357,7 +357,9 @@ static std::map<Instruction, InstructionInfo> const c_instructionInfo =
 	{Instruction::LOG3,           {"LOG3",            0,  5,   0,  true,       Tier::Special}},
 	{Instruction::LOG4,           {"LOG4",            0,  6,   0,  true,       Tier::Special}},
 	{Instruction::CALLTOKEN,                    {"CALLTOKEN",                    0, 8, 1, true,  Tier::Special}},
-	{Instruction::TOKENBALANCE,                 {"TOKENBALANCE",                 0, 2, 1, false, Tier::Special}},
+	// TVM checkTokenIdInTokenBalance throws on invalid tokenId (<= 1000000 or >= 2^63)
+	// and spends all Energy on BytecodeExecutionException, so TOKENBALANCE has side effects.
+	{Instruction::TOKENBALANCE,                 {"TOKENBALANCE",                 0, 2, 1, true,  Tier::Special}},
 	{Instruction::CALLTOKENVALUE,               {"CALLTOKENVALUE",               0, 0, 1, false, Tier::Base}},
 	{Instruction::CALLTOKENID,                  {"CALLTOKENID",                  0, 0, 1, false, Tier::Base}},
 	{Instruction::ISCONTRACT,                   {"ISCONTRACT",                   0, 1, 1, false, Tier::Special}},

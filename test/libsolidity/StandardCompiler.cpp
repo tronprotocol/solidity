@@ -4256,6 +4256,124 @@ BOOST_AUTO_TEST_CASE(via_ssa_cfg_with_experimental)
 	BOOST_CHECK(!containsError(result, "FatalError", ""));
 }
 
+BOOST_AUTO_TEST_CASE(tron_tokenbalance_not_hoisted_or_pruned)
+{
+	char const* sourceCode = R"(
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity >=0.8.0;
+
+contract LoopTokenBalance {
+    function sumInLoop(address addr, trcToken id, uint256 n) external view returns (uint256 total) {
+        for (uint256 i = 0; i < n; ++i) {
+            total += addr.tokenBalance(id);
+        }
+    }
+}
+
+contract DiscardedTokenBalance {
+    function check(address addr, uint256 id) external view {
+        assembly {
+            pop(tokenbalance(id, addr))
+        }
+    }
+}
+)";
+
+	for (bool viaIR: {false, true})
+	{
+		Json input = createLanguageAndSourcesSection("Solidity", {{"A.sol", sourceCode}});
+		input["settings"]["viaIR"] = viaIR;
+		input["settings"]["optimizer"]["enabled"] = true;
+		input["settings"]["optimizer"]["runs"] = 200;
+		input["settings"]["outputSelection"]["*"]["*"] =
+			viaIR
+				? Json::array({"irOptimized", "evm.assembly", "evm.deployedBytecode.object"})
+				: Json::array({"evm.assembly", "evm.deployedBytecode.object"});
+		Json const output = compile(input.dump());
+		BOOST_REQUIRE(containsAtMostWarnings(output));
+
+		auto const& contracts = output["contracts"]["A.sol"];
+		std::string const discardedAsm = contracts["DiscardedTokenBalance"]["evm"]["assembly"].get<std::string>();
+		BOOST_CHECK(discardedAsm.find("tokenbalance") != std::string::npos);
+
+		if (viaIR)
+		{
+			std::string const loopIr = contracts["LoopTokenBalance"]["irOptimized"].get<std::string>();
+			size_t const deployedPos = loopIr.find("object \"LoopTokenBalance_");
+			BOOST_REQUIRE(deployedPos != std::string::npos);
+			size_t const deployedBodyPos = loopIr.find("_deployed\"", deployedPos);
+			BOOST_REQUIRE(deployedBodyPos != std::string::npos);
+
+			size_t const forPos = loopIr.find("for {", deployedBodyPos);
+			size_t const tbPos = loopIr.find("tokenbalance(", deployedBodyPos);
+			BOOST_REQUIRE(forPos != std::string::npos);
+			BOOST_REQUIRE(tbPos != std::string::npos);
+			// tokenbalance must stay inside the loop rather than being hoisted before `for`.
+			BOOST_CHECK_LT(forPos, tbPos);
+
+			// The tokenId validation revert guards must execute before tokenbalance inside the loop body.
+			size_t const guardRevertPos = loopIr.find("revert(", forPos);
+			BOOST_REQUIRE(guardRevertPos != std::string::npos);
+			BOOST_CHECK_LT(guardRevertPos, tbPos);
+
+			std::string const discardedIr = contracts["DiscardedTokenBalance"]["irOptimized"].get<std::string>();
+			BOOST_CHECK(discardedIr.find("tokenbalance(") != std::string::npos);
+		}
+	}
+}
+
+BOOST_AUTO_TEST_CASE(tron_ripemd160_emits_precompile_warning)
+{
+	char const* ripemdSource = R"(
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity >=0.8.0;
+
+contract RipemdCaller {
+    function h(bytes memory data) external pure returns (bytes20) {
+        return ripemd160(data);
+    }
+}
+)";
+	char const* otherHashSource = R"(
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity >=0.8.0;
+
+contract OtherHashCaller {
+    function h(bytes memory data) external pure returns (bytes32, bytes32) {
+        return (sha256(data), keccak256(data));
+    }
+}
+)";
+
+	for (bool viaIR: {false, true})
+	{
+		Json input = createLanguageAndSourcesSection("Solidity", {{"A.sol", ripemdSource}});
+		input["settings"]["viaIR"] = viaIR;
+		input["settings"]["outputSelection"]["*"]["*"] = Json::array({"evm.deployedBytecode.object"});
+		Json const output = compile(input.dump());
+		BOOST_REQUIRE(containsAtMostWarnings(output));
+		BOOST_CHECK(containsError(
+			output,
+			"Warning",
+			"On TRON, \"ripemd160(...)\" calls legacy TVM precompile 0x3, which does not compute standard RIPEMD-160. "
+			"Do not rely on it for standard RIPEMD-160 compatibility."
+		));
+		bool found8503 = false;
+		for (auto const& err: output["errors"])
+			if (err.value("errorCode", "") == "8503" && err.value("severity", "") == "warning")
+				found8503 = true;
+		BOOST_CHECK(found8503);
+	}
+
+	Json cleanInput = createLanguageAndSourcesSection("Solidity", {{"B.sol", otherHashSource}});
+	cleanInput["settings"]["outputSelection"]["*"]["*"] = Json::array({"evm.deployedBytecode.object"});
+	Json const cleanOutput = compile(cleanInput.dump());
+	BOOST_REQUIRE(containsAtMostWarnings(cleanOutput));
+	if (cleanOutput.contains("errors"))
+		for (auto const& err: cleanOutput["errors"])
+			BOOST_CHECK(err.value("errorCode", "") != "8503");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // end namespaces
