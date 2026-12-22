@@ -7,6 +7,7 @@ on:
 
 jobs:
   b_windows:
+    if: github.ref_name == 'develop' || !github.event.created
     runs-on: windows-2022
 
     steps:
@@ -47,6 +48,7 @@ jobs:
           if-no-files-found: error
 
   b_macos:
+    if: github.ref_name == 'develop' || !github.event.created
     runs-on: macos-15
 
     env:
@@ -119,6 +121,7 @@ jobs:
           if-no-files-found: error
 
   b_linux:
+    if: github.ref_name == 'develop' || !github.event.created
     runs-on: ubuntu-24.04
 
     env:
@@ -156,6 +159,7 @@ jobs:
           if-no-files-found: error
 
   b_linux_arm:
+    if: github.ref_name == 'develop' || !github.event.created
     runs-on: ubuntu-24.04-arm
 
     env:
@@ -193,6 +197,7 @@ jobs:
           if-no-files-found: error
 
   b_ems:
+    if: github.ref_name == 'develop' || !github.event.created
     runs-on: ubuntu-24.04
 
     env:
